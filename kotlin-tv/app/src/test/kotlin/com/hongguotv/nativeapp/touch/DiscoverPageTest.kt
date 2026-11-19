@@ -75,7 +75,7 @@ class DiscoverPageTest {
                     searchCalls += query
                     searchResult(query)
                 },
-                discover = { CatalogPage(series(2), false) },
+                discover = { _, _ -> CatalogPage(series(2), false) },
                 rank = { board ->
                     rankCalls += board
                     if (rankFailure) throw IOException("榜单加载失败") else rankSnapshot

@@ -34,10 +34,10 @@ class WindowClassTest {
     }
 
     @Test
-    fun onlyWideWindowsUseNavigationRail() {
+    fun allWindowsKeepBottomNavigation() {
         assertFalse(WindowClass.Compact.usesRail)
-        assertTrue(WindowClass.Medium.usesRail)
-        assertTrue(WindowClass.Expanded.usesRail)
+        assertFalse(WindowClass.Medium.usesRail)
+        assertFalse(WindowClass.Expanded.usesRail)
     }
 
     @Test

@@ -120,10 +120,10 @@ class TouchShellTest {
 
     @Test
     @Config(qualifiers = "w1280dp-h800dp-land")
-    fun expandedUsesSideRail() {
+    fun expandedAlsoUsesBottomBar() {
         val shell = shell()
         shell.show(TouchTab.Home)
-        assertNotNull(find(root, "侧边导航"))
+        assertNotNull(find(root, "底部导航"))
     }
 
     @Test
@@ -160,13 +160,13 @@ class TouchShellTest {
     }
 
     @Test
-    fun configurationChangeSwapsNavigationWithoutRebuildingPages() {
+    fun configurationChangeKeepsBottomNavigationWithoutRebuildingPages() {
         val shell = shell()
         shell.show(TouchTab.Home)
         val page = created.single()
         RuntimeEnvironment.setQualifiers("w1280dp-h800dp-land")
         shell.onConfigurationChanged()
-        assertNotNull(find(root, "侧边导航"))
+        assertNotNull(find(root, "底部导航"))
         assertEquals(1, factoryCalls.size)
         assertSame(page, created.single())
     }

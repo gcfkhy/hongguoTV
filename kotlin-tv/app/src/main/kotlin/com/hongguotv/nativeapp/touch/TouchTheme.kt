@@ -8,7 +8,6 @@ import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
-import com.hongguotv.nativeapp.TvStyle
 
 /** Size, color and surface tokens shared by the touch screens. */
 internal object TouchTheme {
@@ -19,13 +18,13 @@ internal object TouchTheme {
     const val TEXT_SECONDARY = 13f
     const val TEXT_MIN = 12f
 
-    val background = TvStyle.background
-    val surface = TvStyle.surface
-    val raised = TvStyle.raised
-    val accent = TvStyle.accent
-    val text = TvStyle.text
-    val muted = TvStyle.muted
-    val outline = TvStyle.outline
+    val background = Color.rgb(11, 15, 21)
+    val surface = Color.rgb(23, 30, 40)
+    val raised = Color.rgb(32, 42, 54)
+    val accent = Color.rgb(255, 120, 68)
+    val text = Color.rgb(243, 244, 246)
+    val muted = Color.rgb(147, 160, 178)
+    val outline = Color.rgb(43, 55, 70)
     val scrim = Color.argb(170, 0, 0, 0)
 
     fun dp(context: Context, value: Number): Int =

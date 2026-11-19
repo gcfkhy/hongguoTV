@@ -31,6 +31,7 @@ class PosterGridViewTest {
         controller = Robolectric.buildActivity(Activity::class.java).setup()
         host = FakeTouchHost(controller.get())
         view = PosterGridView(controller.get(), host)
+        controller.get().setContentView(view)
     }
 
     @After
@@ -129,14 +130,21 @@ class PosterGridViewTest {
     fun nearEndFiresOnceUntilMoreIsAppended() {
         var calls = 0
         view.onNearEnd = { calls++ }
-        view.show(series(10), hasMore = true)
+        view.show(series(30), hasMore = true)
+        layout()
         val grid = grid()
-        scroll(grid, 4, 6, 10)
+        grid.setSelection(29)
+        layout()
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
         assertEquals(1, calls)
-        scroll(grid, 5, 5, 10)
+        scroll(grid, grid.firstVisiblePosition, grid.childCount, grid.count)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
         assertEquals(1, calls)
-        view.append(series(2).map { it.copy(id = "m${it.id}") }, hasMore = true)
-        scroll(grid, 10, 2, 12)
+        view.append(series(30).map { it.copy(id = "m${it.id}") }, hasMore = true)
+        layout()
+        grid.setSelection(59)
+        layout()
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
         assertEquals(2, calls)
     }
 

@@ -15,7 +15,6 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.TextView
 import com.hongguotv.core.DramaCategory
 import com.hongguotv.core.DramaFeedState
@@ -30,12 +29,14 @@ import com.hongguotv.nativeapp.TrialPlayback
 internal class HomePage(
     private val host: TouchHost,
     private val state: DramaFeedState,
-    backend: FeedBackend,
-    playback: TrialPlayback,
+    private val backend: FeedBackend,
+    private val playback: TrialPlayback,
     autoPreview: Boolean = true,
 ) : TouchPage {
     private val context = host.activity
-    private val root = FrameLayout(context)
+    private val root = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    private val videoArea = FrameLayout(context)
+    private val episodePanel = InlineEpisodePanel(context, ::closeEpisodes, ::selectEpisode, ::retryEpisodes)
     internal val stage = FrameLayout(context)
 
     private val title =
@@ -61,17 +62,16 @@ internal class HomePage(
             contentDescription = "简介"
             setOnClickListener { maxLines = if (maxLines == 2) 6 else 2 }
         }
-    private val progress =
-        ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 1000
-            progressTintList = android.content.res.ColorStateList.valueOf(TouchTheme.accent)
-        }
+    private val progress = HomeProgressView(context,
+        begin = { controller.beginSeek() },
+        commit = { session, position -> controller.seekTo(session, position) },
+    )
     private val caption =
-        LinearLayout(context).apply {
+        HomeProgressCaption(context, progress, intro).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(
                 TouchTheme.dp(context, 16),
-                TouchTheme.dp(context, 36),
+                TouchTheme.dp(context, 8),
                 TouchTheme.dp(context, 84),
                 TouchTheme.dp(context, 20),
             )
@@ -89,30 +89,16 @@ internal class HomePage(
         }
 
     private val chips =
-        SegmentedControl(context, listOf("推荐", "漫剧", "真人剧"), if (state.recommendation) 0 else if (state.category == DramaCategory.COMIC) 1 else 2) {
+        HomeCategoryTabs(context, listOf("推荐", "漫剧", "真人剧"), if (state.recommendation) 0 else if (state.category == DramaCategory.COMIC) 1 else 2) {
             selectCategory(it)
         }
 
     private val favoriteButton: ImageButton =
         iconButton(context, R.drawable.touch_ic_heart, "收藏") { toggleFavorite() }
     private val episodesButton: ImageButton =
-        iconButton(context, R.drawable.touch_ic_list, "选集") { openDetail() }
+        iconButton(context, R.drawable.touch_ic_list, "选集") { openEpisodes() }
     private val commentsButton: ImageButton =
         iconButton(context, R.drawable.touch_ic_comment, "评论") { openDetail() }
-    private val watchButton =
-        TextView(context).apply {
-            text = "看全集"
-            contentDescription = "看全集"
-            gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, TouchTheme.TEXT_BODY)
-            setTextColor(TouchTheme.background)
-            typeface = Typeface.DEFAULT_BOLD
-            minWidth = TouchTheme.dp(context, 64)
-            minHeight = TouchTheme.dp(context, TouchTheme.MIN_TARGET_DP)
-            setPadding(TouchTheme.dp(context, 16), 0, TouchTheme.dp(context, 16), 0)
-            background = TouchTheme.pressable(context, TouchTheme.accent, 24)
-            setOnClickListener { openDetail() }
-        }
     private val actions =
         LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -120,9 +106,6 @@ internal class HomePage(
             addView(favoriteButton)
             addView(episodesButton)
             addView(commentsButton)
-            addView(watchButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, TouchTheme.dp(context, TouchTheme.MIN_TARGET_DP)).apply {
-                topMargin = TouchTheme.dp(context, 12)
-            })
         }
 
     private val pauseIcon =
@@ -184,20 +167,68 @@ internal class HomePage(
             }
 
             override fun onProgress(positionMs: Long, durationMs: Long) {
-                progress.progress =
-                    if (durationMs > 0) (positionMs * 1000 / durationMs).toInt().coerceIn(0, 1000) else 0
+                progress.timeline(positionMs, durationMs, controller.beginSeek() != null)
             }
 
             override fun onTrial(clip: TrialClip?) = renderSeries()
 
             override fun onChange() = paint()
+
+            override fun onInlineEpisodeStatus(value: com.hongguotv.nativeapp.TrialStatus) {
+                inlineEpisodes.playbackStatus(value)
+                if (value == com.hongguotv.nativeapp.TrialStatus.ERROR) episodePanel.visibility = View.VISIBLE
+            }
         })
+
+    private val detailsArea = HomeDetailsArea(context)
+    private val quickSettings = HomeQuickSettings(context, host.library, ::chooseSetting)
+    private val quickStatus = TextView(context).apply {
+        contentDescription = "快捷设置状态"
+        setTextColor(TouchTheme.muted)
+        textSize = TouchTheme.TEXT_SECONDARY
+        visibility = View.GONE
+        setOnClickListener { inlineEpisodes.retry() }
+    }
+    private var appliedQuality = host.library.maxQuality
+    private var temporarySpeed = false
+    private var settingsOpen = false
+    private val inlineEpisodes = InlineEpisodeController(backend, controller, ::renderEpisodes)
+
+    private fun renderEpisodes() {
+        episodePanel.render(inlineEpisodes.detail, inlineEpisodes.currentIndex, inlineEpisodes.busy, inlineEpisodes.status, inlineEpisodes.error != null)
+        quickStatus.visibility = if (inlineEpisodes.qualityRefresh || inlineEpisodes.fromQuality && inlineEpisodes.error != null) View.VISIBLE else View.GONE
+        quickStatus.text = if (inlineEpisodes.busy) "正在刷新清晰度上限…" else inlineEpisodes.error.orEmpty()
+    }
+
+    private fun openEpisodes() {
+        if (controller.current == null) return
+        episodePanel.visibility = View.VISIBLE
+        detailsArea.episodesVisible = true
+        detailsArea.requestLayout()
+        inlineEpisodes.load()
+        episodePanel.focusCurrent()
+    }
+
+    private fun closeEpisodes() {
+        episodePanel.visibility = View.GONE
+        detailsArea.episodesVisible = false
+        detailsArea.requestLayout()
+        inlineEpisodes.cancelSelection()
+    }
+
+    private fun selectEpisode(index: Int) = inlineEpisodes.select(index)
+    private fun retryEpisodes() = inlineEpisodes.retry()
 
     private val gestures =
         GestureDetector(
             context,
             object : GestureDetector.SimpleOnGestureListener() {
                 override fun onDown(e: MotionEvent) = true
+
+                override fun onLongPress(e: MotionEvent) {
+                    temporarySpeed = true
+                    playback.setSpeed(PlayerGestures.LONG_PRESS_SPEED)
+                }
 
                 override fun onSingleTapUp(e: MotionEvent): Boolean {
                     controller.togglePause()
@@ -225,7 +256,20 @@ internal class HomePage(
 
     init {
         root.setBackgroundColor(TouchTheme.background)
-        root.addView(
+        root.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
+            if (oldR > oldL && (r - l != oldR - oldL || b - t != oldB - oldT)) progress.cancel()
+        }
+        root.addView(videoArea, LinearLayout.LayoutParams(-1, 0, .55f))
+        val details = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(quickSettings, LinearLayout.LayoutParams(-1, -2))
+            addView(quickStatus, LinearLayout.LayoutParams(-1, -2))
+            addView(caption, LinearLayout.LayoutParams(-1, -2))
+        }
+        root.addView(detailsArea.apply { addView(details) }, LinearLayout.LayoutParams(-1, -2))
+        root.addView(episodePanel, LinearLayout.LayoutParams(-1, 0, .45f))
+        applyPreferences()
+        videoArea.addView(
             stage,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
         )
@@ -240,33 +284,31 @@ internal class HomePage(
                 }
                 MotionEvent.ACTION_UP -> {
                     // 第一页慢速下拉换一批；快速下滑仍由 onFling 切到上一部。
-                    if (!flung && state.index == 0 && event.y - downY > TouchTheme.dp(context, 96))
+                    if (!temporarySpeed && !flung && state.index == 0 && event.y - downY > TouchTheme.dp(context, 96))
                         controller.refresh()
                 }
             }
-            gestures.onTouchEvent(event)
+            val handled = gestures.onTouchEvent(event)
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) restoreDefaultSpeed()
+            handled
         }
-        root.addView(
+        videoArea.addView(
             chips,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
                 topMargin = TouchTheme.dp(context, 12)
             },
         )
-        root.addView(
-            caption,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM),
-        )
-        root.addView(
+        videoArea.addView(
             actions,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL).apply {
                 marginEnd = TouchTheme.dp(context, 12)
             },
         )
-        root.addView(
+        videoArea.addView(
             pauseIcon,
             FrameLayout.LayoutParams(TouchTheme.dp(context, 88), TouchTheme.dp(context, 88), Gravity.CENTER),
         )
-        root.addView(
+        videoArea.addView(
             statusPanel,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER),
         )
@@ -277,6 +319,7 @@ internal class HomePage(
     override val view: View get() = root
 
     override fun onShow() {
+        applyPreferences()
         if (!started) {
             started = true
             controller.start(true)
@@ -285,23 +328,45 @@ internal class HomePage(
     }
 
     override fun onHide() {
+        progress.cancel()
+        restoreDefaultSpeed()
+        if (settingsOpen) host.sheet.dismiss()
+        settingsOpen = false
+        closeEpisodes()
+        inlineEpisodes.background()
         controller.setForeground(false)
     }
 
-    override fun onBack() = false
+    override fun onBack(): Boolean {
+        if (settingsOpen && host.sheet.showing) {
+            host.sheet.dismiss()
+            settingsOpen = false
+            return true
+        }
+        if (episodePanel.visibility != View.VISIBLE) return false
+        closeEpisodes()
+        return true
+    }
 
     override fun close() {
+        progress.cancel()
+        restoreDefaultSpeed()
+        if (settingsOpen) host.sheet.dismiss()
+        inlineEpisodes.close()
         controller.close()
     }
 
     private fun renderSeries() {
         val series = controller.current
+        if (inlineEpisodes.bind(series)) closeEpisodes()
+        renderEpisodes()
         title.text = series?.title ?: "发现下一部好剧"
         val clip = controller.clip
+        progress.bind(clip)
         meta.text =
             when {
                 series == null -> "第一集试播"
-                clip != null -> "第一集试播 · 共 ${clip.episodeCount} 集"
+                clip != null -> "${if (clip.trialEpisodeIndex == 1) "第一集试播" else "第 ${clip.trialEpisodeIndex} 集"} · 共 ${clip.episodeCount} 集"
                 else -> listOf("第一集试播", series.badge, series.tags).filter(String::isNotBlank).joinToString(" · ")
             }
         intro.text =
@@ -318,7 +383,6 @@ internal class HomePage(
         )
         favoriteButton.setColorFilter(if (collected) TouchTheme.accent else TouchTheme.text)
         favoriteButton.contentDescription = if (collected) "取消收藏" else "收藏"
-        watchButton.alpha = if (series != null) 1f else .4f
         episodesButton.alpha = if (series != null) 1f else .4f
         commentsButton.alpha = if (series != null) 1f else .4f
         chips.select(
@@ -341,6 +405,48 @@ internal class HomePage(
         val failed = controller.isFailed
         retryButton.visibility = if (failed) View.VISIBLE else View.GONE
         statusWatchButton.visibility = if (failed) View.VISIBLE else View.GONE
+    }
+
+    private fun restoreDefaultSpeed() {
+        if (!temporarySpeed) return
+        temporarySpeed = false
+        playback.setSpeed(host.library.playbackSpeed)
+    }
+
+    private fun applyPreferences() {
+        val library = host.library
+        if (!temporarySpeed) playback.setSpeed(library.playbackSpeed)
+        playback.setFrameMode(library.frameMode)
+        quickSettings.refresh()
+        if (appliedQuality != library.maxQuality) {
+            appliedQuality = library.maxQuality
+            controller.changeQuality(appliedQuality)
+            inlineEpisodes.refreshQuality()
+        } else if (inlineEpisodes.qualityRefresh && !inlineEpisodes.busy && inlineEpisodes.error == null) {
+            inlineEpisodes.refreshQuality()
+        }
+    }
+
+    private fun chooseSetting(index: Int) {
+        val library = host.library
+        settingsOpen = true
+        when (index) {
+            0 -> host.sheet.choose("默认倍速", com.hongguotv.core.PlaybackSpeed.options.map(com.hongguotv.core.PlaybackSpeed::label), com.hongguotv.core.PlaybackSpeed.options.indexOf(library.playbackSpeed)) {
+                settingsOpen = false
+                library.playbackSpeed = com.hongguotv.core.PlaybackSpeed.options[it]
+                applyPreferences()
+            }
+            1 -> host.sheet.choose("最高清晰度", com.hongguotv.core.PlaybackQuality.options.map { "${it}P" }, com.hongguotv.core.PlaybackQuality.options.indexOf(library.maxQuality)) {
+                settingsOpen = false
+                library.maxQuality = com.hongguotv.core.PlaybackQuality.options[it]
+                applyPreferences()
+            }
+            2 -> host.sheet.choose("画面比例", com.hongguotv.core.VideoFrameMode.entries.map { it.label }, library.frameMode.ordinal) {
+                settingsOpen = false
+                library.frameMode = com.hongguotv.core.VideoFrameMode.entries[it]
+                applyPreferences()
+            }
+        }
     }
 
     private fun selectCategory(index: Int) {

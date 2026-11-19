@@ -44,6 +44,7 @@ internal class DiscoveryScreen(
         }
     private val reset = button("重置") { change(DiscoverySelection()) }
     private val refresh = button("刷新") { request(null) }
+    private val emptyState = TvEmptyState(context, "正在加载剧目", "稍候，即可按类型浏览")
     private val browser: ContinuousCatalogView
     private var filterDialog: AlertDialog? = null
     private var loading = false
@@ -51,8 +52,8 @@ internal class DiscoveryScreen(
     private var headerOffset = 0
     private var browseStep = state.browseStep
     private var restoring = true
+    private var resetting = false
     private var serial = 0
-    private val columns = DeviceUi.catalogColumns(context)
     var navigationChanged: (() -> Unit)? = null
 
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
@@ -65,13 +66,21 @@ internal class DiscoveryScreen(
         bar.addView(toggle)
         bar.addView(reset)
         bar.addView(refresh)
-        addView(bar)
+        val header = LinearLayout(context).apply { orientation = VERTICAL }
+        header.addView(TextView(context).apply {
+            text = "找剧"; textSize = 28f; setTextColor(TvStyle.text)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setPadding(0, 0, 0, dp(12))
+        })
+        header.addView(bar)
+        addView(header)
         addView(scroll, LayoutParams(-1, dp(200)))
+        summary.setPadding(0, dp(8), 0, dp(8))
         addView(summary)
         browser =
             ContinuousCatalogView(
                 context,
-                columns,
+                5,
                 toggle,
                 { item, recycled ->
                     (recycled as? CatalogPosterCard ?: CatalogPosterCard(context)).apply {
@@ -84,20 +93,18 @@ internal class DiscoveryScreen(
                 more,
                 { if (!loading) request(state.next) },
             )
-        browser.onBrowsePosition = { position ->
-            if (!restoring) {
-                val header = getChildAt(0).height + scroll.height + summary.height
-                if (browseStep == 0)
-                    browseStep = (browser.grid.getChildAt(0)?.height ?: dp(180)) + dp(10)
-                val offset = if (state.expanded) minOf(header, (position / columns) * browseStep) else 0
-                if (headerOffset != offset) {
-                    headerOffset = offset
-                    requestLayout()
-                }
+        browser.onBrowsePosition = { position -> updateHeaderOffset(position) }
+        browser.onGridFocus = { focused ->
+            if (focused) {
+                resetting = false
+                updateHeaderOffset()
+            } else if (resetting || browser.grid.selectedItemPosition < 5 || !hasFocus()) {
+                resetHeaderOffset()
             }
         }
         browser.useRemoteNavigation()
         addView(browser, LayoutParams(-1, 0, 1f))
+        addView(emptyState, LayoutParams(-1, 0, 1f))
         renderFilters()
         showItems()
         expand(state.expanded)
@@ -136,12 +143,44 @@ internal class DiscoveryScreen(
         scrollTo(0, headerOffset)
     }
 
-    override fun requestChildFocus(child: View, focused: View) {
-        if (child !== browser && headerOffset != 0) {
-            headerOffset = 0
-            scrollTo(0, 0)
+    private fun resetHeaderOffset() {
+        val changed = headerOffset != 0
+        headerOffset = 0
+        state.headerOffset = 0
+        if (scrollY != 0) scrollTo(0, 0)
+        if (changed) requestLayout()
+    }
+
+    private fun updateHeaderOffset(
+        position: Int = browser.grid.selectedItemPosition.coerceAtLeast(0)
+    ) {
+        if (restoring) return
+        if (resetting) {
+            if (position > 0) resetting = false else return
+        }
+        val header = getChildAt(0).height + scroll.height + summary.height
+        if (header <= 0) return
+        val cardHeight = browser.grid.getChildAt(0)?.height ?: 0
+        if (browseStep == 0 && cardHeight > 0) browseStep = cardHeight + dp(10)
+        val step = if (browseStep > 0) browseStep else dp(180) + dp(10)
+        val row = position / 5
+        val offset =
+            if (!state.expanded) 0
+            else if (row > 0) minOf(header, row * step)
+            else if (browser.grid.hasFocus() && cardHeight > 0 && height > 0) {
+                val nonGrid = (browser.height - browser.grid.height).coerceAtLeast(0)
+                val baseGrid = height - header - nonGrid
+                (cardHeight + dp(6) - baseGrid).coerceIn(0, header)
+            } else 0
+        if (headerOffset != offset) {
+            headerOffset = offset
+            if (offset == 0 && scrollY != 0) scrollTo(0, 0)
             requestLayout()
         }
+    }
+
+    override fun requestChildFocus(child: View, focused: View) {
+        if (child !== browser) resetHeaderOffset()
         super.requestChildFocus(child, focused)
     }
 
@@ -154,8 +193,8 @@ internal class DiscoveryScreen(
             maxLines = 1
             isFocusable = true
             isClickable = true
-            setPadding(dp(10), dp(7), dp(10), dp(7))
-            minHeight = dp(34)
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            minHeight = dp(30)
             fun paint() {
                 val selected = chosen()
                 isSelected = selected
@@ -243,8 +282,8 @@ internal class DiscoveryScreen(
                         }
                         .apply {
                             if (group.type != "genre") {
-                                minHeight = dp(28)
-                                setPadding(dp(10), dp(4), dp(10), dp(4))
+                                minHeight = dp(26)
+                                setPadding(dp(8), dp(3), dp(8), dp(3))
                             }
                         }
                 controls[group.type to option.id] = chip
@@ -277,7 +316,7 @@ internal class DiscoveryScreen(
                 row.addView(expand, LayoutParams(-2, -2).apply { leftMargin = dp(8) })
             }
             if (group.type == "genre") types.addView(row, LayoutParams(-1, -2))
-            else groups.addView(row, LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+            else groups.addView(row, LayoutParams(-1, -2).apply { bottomMargin = dp(3) })
         }
         val rows =
             available.map { group ->
@@ -294,7 +333,7 @@ internal class DiscoveryScreen(
                         ?.let { previous ->
                             previous.getOrElse(index.coerceAtMost(previous.lastIndex)) { entry() }
                         }
-                        ?.id ?: upper.id
+                        ?.id ?: chip.id
                 chip.nextFocusDownId =
                     rows
                         .getOrNull(rowIndex + 1)
@@ -304,7 +343,7 @@ internal class DiscoveryScreen(
                         ?.id ?: browser.grid.id
             }
         }
-        listOf(toggle, reset, refresh).forEach { it.nextFocusUpId = upper.id }
+        listOf(toggle, reset, refresh).forEach { it.nextFocusUpId = it.id }
         toggle.nextFocusLeftId = rows.firstOrNull()?.lastOrNull()?.id ?: upper.id
         toggle.nextFocusRightId = reset.id
         reset.nextFocusLeftId = toggle.id
@@ -369,7 +408,8 @@ internal class DiscoveryScreen(
             state.next != null,
             state.position?.let { ContinuousCatalogView.Position(it.first, it.second) },
         )
-        browser.visibility = if (state.loaded) VISIBLE else INVISIBLE
+        browser.visibility = if (state.loaded) VISIBLE else GONE
+        emptyState.visibility = if (state.loaded) GONE else VISIBLE
         summary.text = selectionSummary()
     }
 
@@ -408,6 +448,8 @@ internal class DiscoveryScreen(
     private fun request(cursor: DiscoveryCursor?) {
         val ticket = ++serial
         loading = true
+        emptyState.heading.text = "正在加载剧目"
+        emptyState.description.text = "稍候，即可按类型浏览"
         refresh.text = "读取中…"
         summary.text = if (cursor == null) "正在按当前条件加载…" else "正在继续加载…"
         fetch(state.selection, cursor) { result, error ->
@@ -434,13 +476,20 @@ internal class DiscoveryScreen(
                 summary.text = "加载失败，已保留列表 · ${selectionSummary()}"
             } else {
                 summary.text = "分类读取失败，请按刷新重试"
+                if (!state.loaded) {
+                    emptyState.heading.text = "暂时无法加载剧目"
+                    emptyState.description.text = "请检查网络连接，再选择右上角刷新"
+                }
             }
         }
     }
 
     fun entry(): View = controls["genre" to state.selection.values["genre"].orEmpty()] ?: toggle
 
+    fun setSideEntry(view: View) { browser.setSideEntry(view) }
+
     fun backToTop() {
+        resetting = true
         headerOffset = 0
         state.headerOffset = 0
         state.filterVerticalOffset = 0
@@ -449,6 +498,12 @@ internal class DiscoveryScreen(
         browser.resetToTop()
         state.position = state.items.firstOrNull()?.let { it.id to 0 }
         requestLayout()
+        post {
+            if (!closed && !browser.grid.hasFocus()) {
+                resetting = false
+                resetHeaderOffset()
+            }
+        }
     }
 
     fun start(focus: Boolean) {

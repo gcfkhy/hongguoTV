@@ -20,6 +20,8 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.hongguotv.core.CatalogPage
 import com.hongguotv.core.DramaCategory
 import com.hongguotv.core.RankBoard
@@ -36,14 +38,19 @@ internal class DiscoverPage(
     private val search: (String, Int) -> CatalogPage = { keyword, page ->
         host.repository.searchAll(keyword, page, host.library.contentType)
     },
-    private val discover: (DramaCategory) -> CatalogPage = { host.repository.discover(it) },
+    private val discover: (DramaCategory, Int) -> CatalogPage = { category, page -> host.repository.discover(category, page = page) },
     private val rank: (RankBoard) -> RankSnapshot = { host.repository.rankSnapshot(it) },
 ) : TouchPage {
     private enum class Mode { Browse, Suggest, Results }
 
     private val context = host.activity
     private val main = Handler(Looper.getMainLooper())
-    private val root = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    private val root = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        isFocusableInTouchMode = true
+    }
+    private var imeVisible = false
+    private val cancelSearch = action("取消") { leaveSearch() }.apply { visibility = View.GONE }
 
     private val searchBar =
         TextView(context).apply {
@@ -68,7 +75,9 @@ internal class DiscoverPage(
         }
 
     private val contentHost = FrameLayout(context)
-    internal val posterGrid = PosterGridView(context, host)
+    private val browseGrid = PosterGridView(context, host)
+    private val searchGrid = PosterGridView(context, host)
+    internal val posterGrid: PosterGridView get() = if (mode == Mode.Browse) browseGrid else searchGrid
     private val rankList = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val rankScroll =
         ScrollView(context).apply {
@@ -123,12 +132,29 @@ internal class DiscoverPage(
     private var resultPage = 1
     private var hasMore = false
     private var loaded = false
+    private var discoverPage = 0
+    private var pageLoading = false
+    private var failedPage: Int? = null
+    private var generation = 0
+    private var closed = false
+    private var active = false
+    private data class BrowseSnapshot(val more: Boolean, val loading: Boolean, val failed: Int?)
+    private var savedBrowse: BrowseSnapshot? = null
     private var suggestionJob: Runnable? = null
 
     init {
         root.setBackgroundColor(TouchTheme.background)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
+            insets
+        }
+        val searchRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(searchBar, LinearLayout.LayoutParams(0, TouchTheme.dp(context, 48), 1f))
+            addView(cancelSearch, LinearLayout.LayoutParams(-2, TouchTheme.dp(context, 48)))
+        }
         root.addView(
-            searchBar,
+            searchRow,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, TouchTheme.dp(context, 48)).apply {
                 leftMargin = TouchTheme.dp(context, 16)
                 rightMargin = TouchTheme.dp(context, 16)
@@ -151,18 +177,27 @@ internal class DiscoverPage(
             },
         )
         root.addView(contentHost, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        contentHost.addView(posterGrid, FrameLayout.LayoutParams(-1, -1))
+        contentHost.addView(browseGrid, FrameLayout.LayoutParams(-1, -1))
+        contentHost.addView(searchGrid, FrameLayout.LayoutParams(-1, -1))
         contentHost.addView(rankScroll, FrameLayout.LayoutParams(-1, -1))
         contentHost.addView(searchPanel, FrameLayout.LayoutParams(-1, -1))
 
-        posterGrid.onOpen = { host.openDetail(it) }
-        posterGrid.onLongPress = { series, anchor -> showActions(series, anchor) }
-        posterGrid.onNearEnd = { if (mode == Mode.Results && hasMore) loadSearchPage(resultPage + 1) }
-        posterGrid.onRefresh = {
-            if (mode == Mode.Results) submit(keyword) else loadDiscover()
-        }
-        posterGrid.onRetry = {
-            if (mode == Mode.Results) submit(keyword) else loadDiscover()
+        listOf(browseGrid, searchGrid).forEach { grid ->
+            grid.onOpen = { host.openDetail(it) }
+            grid.onLongPress = { series, anchor -> showActions(series, anchor) }
+            grid.onNearEnd = {
+                if (grid === posterGrid && active && hasMore && !pageLoading && failedPage == null) {
+                    if (mode == Mode.Results) loadSearchPage(resultPage + 1)
+                    else if (mode == Mode.Browse && currentSegment == 0) loadDiscover(discoverPage + 1)
+                }
+            }
+            grid.onRefresh = {
+                if (mode == Mode.Results) submit(keyword) else loadDiscover()
+            }
+            grid.onRetry = {
+                val retry = failedPage ?: 1
+                if (mode == Mode.Results) loadSearchPage(retry) else loadDiscover(retry)
+            }
         }
         input.addTextChangedListener(
             object : TextWatcher {
@@ -182,33 +217,32 @@ internal class DiscoverPage(
     override val view: View get() = root
 
     override fun onShow() {
-        if (loaded) return
+        active = true
+        if (loaded) { if (!pageLoading && failedPage == null) posterGrid.recheck(); return }
         loaded = true
         if (currentSegment == 0) loadDiscover() else loadRank(board)
     }
 
     override fun onHide() {
+        active = false
         suggestionJob?.let(main::removeCallbacks)
         suggestionJob = null
         hideKeyboard()
     }
 
-    override fun onBack(): Boolean =
-        when (mode) {
-            Mode.Results -> {
-                mode = Mode.Suggest
-                applyMode()
-                renderSearchState()
-                true
-            }
-            Mode.Suggest -> {
-                leaveSearch()
-                true
-            }
-            Mode.Browse -> false
+    override fun onBack(): Boolean {
+        if (mode == Mode.Browse) return false
+        if (imeVisible || ViewCompat.getRootWindowInsets(root)?.isVisible(WindowInsetsCompat.Type.ime()) == true) {
+            hideKeyboard()
+            return true
         }
+        leaveSearch()
+        return true
+    }
 
     override fun close() {
+        closed = true
+        invalidateRequests()
         suggestionJob?.let(main::removeCallbacks)
         suggestionJob = null
         hideKeyboard()
@@ -255,22 +289,53 @@ internal class DiscoverPage(
         loadRank(value)
     }
 
-    private fun loadDiscover() {
-        posterGrid.visibility = View.VISIBLE
-        rankScroll.visibility = View.GONE
-        posterGrid.showLoading()
+    private fun invalidateRequests() {
+        generation++
+        pageLoading = false
+        failedPage = null
+        hasMore = false
+    }
+
+    private fun loadDiscover(page: Int = 1) {
+        if (page == 1) {
+            invalidateRequests()
+            discoverPage = 0
+            posterGrid.visibility = View.VISIBLE
+            rankScroll.visibility = View.GONE
+            posterGrid.showLoading()
+        } else if (pageLoading || !hasMore || page != discoverPage + 1 || page > 100) return
+        val token = generation
         val target = category ?: if (host.library.contentType == com.hongguotv.core.ContentType.COMIC) DramaCategory.COMIC else DramaCategory.REAL
+        pageLoading = true
+        failedPage = null
+        if (page > 1) posterGrid.showMoreLoading()
         host.work(
-            { discover(target) },
-            { page ->
-                if (page.items.isEmpty()) posterGrid.showEmpty("这个分类还没有内容")
-                else posterGrid.show(page.items, page.hasMore)
+            { discover(target, page) },
+            { result ->
+                if (!closed && token == generation && mode == Mode.Browse && currentSegment == 0) {
+                    pageLoading = false
+                    discoverPage = page
+                    hasMore = result.hasMore && result.items.isNotEmpty() && page < 100
+                    if (page == 1) {
+                        if (result.items.isEmpty()) posterGrid.showEmpty("这个分类还没有内容")
+                        else posterGrid.show(result.items, hasMore)
+                    } else if (posterGrid.append(result.items, hasMore) == 0) hasMore = false
+                }
             },
-            { posterGrid.showError("内容加载失败，请检查网络") },
+            {
+                if (!closed && token == generation && mode == Mode.Browse && currentSegment == 0) {
+                    pageLoading = false
+                    failedPage = page
+                    if (page == 1) posterGrid.showError("内容加载失败，请检查网络") else posterGrid.showMoreError()
+                }
+            },
         )
     }
 
     private fun loadRank(target: RankBoard) {
+        invalidateRequests()
+        pageLoading = true
+        val token = generation
         rankList.removeAllViews()
         rankList.addView(
             ProgressBar(context),
@@ -281,8 +346,8 @@ internal class DiscoverPage(
         )
         host.work(
             { rank(target) },
-            { snapshot -> renderRank(snapshot) },
-            { renderRankError() },
+            { snapshot -> if (!closed && token == generation && mode == Mode.Browse && currentSegment == 1) { pageLoading = false; renderRank(snapshot) } },
+            { if (!closed && token == generation && mode == Mode.Browse && currentSegment == 1) { pageLoading = false; renderRankError() } },
         )
     }
 
@@ -393,6 +458,8 @@ internal class DiscoverPage(
     }
 
     private fun enterSearch() {
+        if (mode == Mode.Browse) savedBrowse = BrowseSnapshot(hasMore, pageLoading, failedPage)
+        invalidateRequests()
         mode = Mode.Suggest
         applyMode()
         renderSearchState()
@@ -400,15 +467,30 @@ internal class DiscoverPage(
         val manager =
             context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as InputMethodManager
         manager.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+        ViewCompat.requestApplyInsets(root)
     }
 
     private fun leaveSearch() {
+        if (mode == Mode.Browse) return
+        val browse = savedBrowse
+        savedBrowse = null
+        invalidateRequests() // An old query must never overwrite restored browse content.
         mode = Mode.Browse
         suggestionJob?.let(main::removeCallbacks)
         suggestionJob = null
         hideKeyboard()
+        input.text.clear()
+        keyword = ""
+        resultPage = 0
+        searchGrid.show(emptyList(), false) // clear query error/loading/results, not browse/history
+        hasMore = browse?.more ?: false
+        failedPage = browse?.failed
         applyMode()
-        if (currentSegment == 0) loadDiscover() else loadRank(board)
+        if (browse == null || browse.loading) {
+            // Resume only an interrupted browse request, retaining every loaded page.
+            if (currentSegment == 0) loadDiscover(if (discoverPage == 0) 1 else discoverPage + 1)
+            else loadRank(board)
+        } else if (currentSegment == 0 && failedPage == null) browseGrid.recheck()
     }
 
     private fun applyMode() {
@@ -416,10 +498,10 @@ internal class DiscoverPage(
         segments.visibility = if (search) View.GONE else View.VISIBLE
         chipsScroll.visibility = if (search) View.GONE else View.VISIBLE
         searchPanel.visibility = if (mode == Mode.Suggest) View.VISIBLE else View.GONE
-        posterGrid.visibility =
-            if (!search && currentSegment == 0 || mode == Mode.Results) View.VISIBLE else View.GONE
+        cancelSearch.visibility = if (search) View.VISIBLE else View.GONE
+        browseGrid.visibility = if (!search && currentSegment == 0) View.VISIBLE else View.GONE
+        searchGrid.visibility = if (mode == Mode.Results) View.VISIBLE else View.GONE
         rankScroll.visibility = if (!search && currentSegment == 1) View.VISIBLE else View.GONE
-        if (!search && currentSegment == 0) posterGrid.visibility = View.VISIBLE
     }
 
     private fun scheduleSuggestions(text: String) {
@@ -431,10 +513,11 @@ internal class DiscoverPage(
         }
         val job =
             Runnable {
+                if (closed || mode != Mode.Suggest || input.text.toString().trim() != text.trim()) return@Runnable
                 host.work(
                     { suggest(text) },
-                    { words -> renderSuggestions(words) },
-                    { renderSuggestions(emptyList()) },
+                    { words -> if (!closed && mode == Mode.Suggest && input.text.toString().trim() == text.trim()) renderSuggestions(words) },
+                    { if (!closed && mode == Mode.Suggest && input.text.toString().trim() == text.trim()) renderSuggestions(emptyList()) },
                 )
             }
         suggestionJob = job
@@ -519,6 +602,8 @@ internal class DiscoverPage(
     private fun submit(text: String) {
         val keyword = text.trim()
         if (keyword.isEmpty()) return
+        suggestionJob?.let(main::removeCallbacks)
+        suggestionJob = null
         this.keyword = keyword
         resultPage = 1
         mode = Mode.Results
@@ -528,18 +613,36 @@ internal class DiscoverPage(
     }
 
     private fun loadSearchPage(page: Int) {
-        resultPage = page
-        if (page == 1) posterGrid.showLoading()
+        if (page == 1) {
+            invalidateRequests()
+            resultPage = 0
+            posterGrid.showLoading()
+        } else if (pageLoading || !hasMore || page != resultPage + 1 || page > 100) return
+        val token = generation
+        val query = keyword
+        pageLoading = true
+        failedPage = null
+        if (page > 1) posterGrid.showMoreLoading()
         host.work(
-            { search(keyword, page) },
+            { search(query, page) },
             { result ->
-                hasMore = result.hasMore
-                if (page == 1) {
-                    if (result.items.isEmpty()) posterGrid.showEmpty("没有找到「$keyword」，换个关键词试试")
-                    else posterGrid.show(result.items, result.hasMore)
-                } else posterGrid.append(result.items, result.hasMore)
+                if (!closed && token == generation && mode == Mode.Results && keyword == query) {
+                    pageLoading = false
+                    resultPage = page
+                    hasMore = result.hasMore && result.items.isNotEmpty() && page < 100
+                    if (page == 1) {
+                        if (result.items.isEmpty()) posterGrid.showEmpty("没有找到「$query」，换个关键词试试")
+                        else posterGrid.show(result.items, hasMore)
+                    } else if (posterGrid.append(result.items, hasMore) == 0) hasMore = false
+                }
             },
-            { posterGrid.showError("搜索失败，请稍后重试") },
+            {
+                if (!closed && token == generation && mode == Mode.Results && keyword == query) {
+                    pageLoading = false
+                    failedPage = page
+                    if (page == 1) posterGrid.showError("搜索失败，请稍后重试") else posterGrid.showMoreError()
+                }
+            },
         )
     }
 
@@ -547,5 +650,8 @@ internal class DiscoverPage(
         val manager =
             context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as InputMethodManager
         manager.hideSoftInputFromWindow(input.windowToken, 0)
+        input.clearFocus()
+        root.requestFocus()
+        imeVisible = false
     }
 }

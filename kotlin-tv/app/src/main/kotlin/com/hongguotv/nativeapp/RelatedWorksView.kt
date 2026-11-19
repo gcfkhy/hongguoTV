@@ -8,6 +8,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.*
 import com.hongguotv.core.RelatedWork
+import kotlin.math.roundToInt
 
 /** A remote-friendly, independently loaded strip below the episode grid. */
 internal class RelatedWorksView(
@@ -50,7 +51,8 @@ internal class RelatedWorksView(
         val refresh =
             label("刷新", 15f).apply {
                 id = View.generateViewId()
-                enableRemoteFocus()
+                isFocusable = true
+                isFocusableInTouchMode = true
                 setPadding(dp(14), dp(10), dp(14), dp(10))
                 background = TvStyle.card(context, false)
                 setOnFocusChangeListener { view, focused ->
@@ -85,7 +87,7 @@ internal class RelatedWorksView(
         if (rows.isEmpty()) return
         val allButton = label("全部季 / 相关作品 · ${rows.size} 项 ›").apply {
             id = View.generateViewId()
-            enableRemoteFocus()
+            isFocusable = true
             setPadding(dp(12), dp(10), dp(12), dp(10))
             background = TvStyle.card(context, false)
             setOnFocusChangeListener { v, focused -> v.background = TvStyle.card(context, focused) }
@@ -107,13 +109,19 @@ internal class RelatedWorksView(
                         orientation = VERTICAL
                         id = View.generateViewId()
                         tag = work.series.id
-                        enableRemoteFocus()
+                        isFocusable = true
+                        isFocusableInTouchMode = true
                         contentDescription = work.series.title + "，" + work.label
                         setPadding(dp(5), dp(5), dp(5), dp(9))
                         background = TvStyle.card(context, false)
                     }
-                val image = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
-                card.addView(image, LayoutParams(-1, dp(176)))
+                val image =
+                    ImageView(context).apply {
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                    }
+                val posterHeight = ((dp(142) - dp(10)) / TvStyle.POSTER_ASPECT).roundToInt()
+                card.addView(image, LayoutParams(-1, posterHeight))
                 loadCover(image, work.series.cover)
                 card.addView(
                     label(work.series.title, 14f).apply {
@@ -165,19 +173,33 @@ internal class RelatedWorksView(
         panel.addView(label("全部季 / 相关作品 · ${rows.size} 项", 20f))
         val grid = GridLayout(context).apply { columnCount = 4 }
         val cells = rows.map { work ->
-            label(work.series.title + "\n" + work.label, 13f).apply {
+            LinearLayout(context).apply {
+                orientation = VERTICAL
                 id = View.generateViewId()
-                enableRemoteFocus()
-                maxLines = 3
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(10), dp(6), dp(10), dp(6))
+                isFocusable = true
+                setPadding(dp(6), dp(6), dp(6), dp(6))
                 background = TvStyle.card(context, false)
                 contentDescription = work.series.title + "，" + work.label
-                setOnFocusChangeListener { v, focused -> v.background = TvStyle.card(context, focused) }
+                tag = "all-${work.series.id}"
+                val poster = ImageView(context).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                }
+                addView(poster, LayoutParams(-1, dp(164)))
+                loadCover(poster, work.series.cover)
+                addView(label(work.series.title, 13f).apply {
+                    maxLines = 2
+                    minLines = 2
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                })
+                addView(label(if (work.upcoming) reserveLabel(work) else work.label, 12f))
+                setOnFocusChangeListener { v, focused ->
+                    v.background = TvStyle.card(context, focused)
+                    if (focused) loadCover(poster, work.series.cover)
+                }
                 setOnClickListener { allDialog?.dismiss(); open(work, anchor) }
             }.also { cell -> grid.addView(cell, GridLayout.LayoutParams().apply {
-                width = dp(148); height = dp(76)
+                width = dp(148); height = -2
                 setMargins(dp(4), dp(4), dp(4), dp(4))
             }) }
         }

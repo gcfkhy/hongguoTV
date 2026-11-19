@@ -11,6 +11,7 @@ import android.view.ViewGroup
 import android.widget.*
 import com.hongguotv.core.RankPosition
 import com.hongguotv.core.Series
+import kotlin.math.roundToInt
 
 /** Framework GridView recycles offscreen cards; pagination never replaces the grid or its focus. */
 internal class ContinuousCatalogView(
@@ -36,7 +37,6 @@ internal class ContinuousCatalogView(
     private var navigating = false
     private var enterAdded = false
     private var restorePosition: Position? = null
-    private var itemHeightLimit = 0
     private var remoteNavigation = false
     private var sideEntry: View? = null
 
@@ -49,32 +49,24 @@ internal class ContinuousCatalogView(
     private val fullTitle = TextView(context).apply {
         textSize = 16f
         setTextColor(Color.WHITE)
-        setPadding(dp(6), dp(4), dp(6), dp(8))
+        includeFontPadding = false
+        setPadding(dp(6), dp(2), dp(6), dp(4))
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
     }
     val grid =
-        object : GridView(context) {
-                override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                    itemHeightLimit = View.MeasureSpec.getSize(heightMeasureSpec) - dp(6)
-                    for (i in 0 until childCount) (getChildAt(i) as? CatalogPosterCard)?.fitHeight(
-                        itemHeightLimit
-                    )
-                    super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-                }
-            }
-            .apply {
-                id = View.generateViewId()
-                numColumns = columns
-                stretchMode = GridView.STRETCH_COLUMN_WIDTH
-                horizontalSpacing = dp(14)
-                verticalSpacing = dp(10)
-                isVerticalScrollBarEnabled = false
-                clipToPadding = false
-                setPadding(dp(3), dp(3), dp(3), dp(3))
-                selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
-                descendantFocusability = FOCUS_BLOCK_DESCENDANTS
-                nextFocusUpId = upper.id
-            }
+        GridView(context).apply {
+            id = View.generateViewId()
+            numColumns = columns
+            stretchMode = GridView.STRETCH_COLUMN_WIDTH
+            horizontalSpacing = dp(14)
+            verticalSpacing = dp(10)
+            isVerticalScrollBarEnabled = false
+            clipToPadding = false
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+            descendantFocusability = FOCUS_BLOCK_DESCENDANTS
+            nextFocusUpId = upper.id
+        }
     private val status =
         TextView(context).apply {
             textSize = 13f
@@ -105,7 +97,6 @@ internal class ContinuousCatalogView(
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val item = entries[position]
                 return bind(item, convertView).apply {
-                    (this as? CatalogPosterCard)?.fitHeight(itemHeightLimit)
                     tag = item.id
                     isFocusable = false
                     isClickable = false
@@ -230,9 +221,10 @@ internal class ContinuousCatalogView(
             text = value
             textSize = 14f
             setTextColor(TvStyle.text)
+            includeFontPadding = false
             isFocusable = true
             isClickable = true
-            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setPadding(dp(14), dp(6), dp(14), dp(6))
             background = TvStyle.card(context, false)
             setOnFocusChangeListener { _, focus -> background = TvStyle.card(context, focus) }
             setOnClickListener { click() }
@@ -267,6 +259,17 @@ internal class ContinuousCatalogView(
             if (remoteNavigation) {
                 if (failed || entries.isEmpty()) next.id else grid.id
             } else if (available) next.id else top.id
+    }
+
+    fun useSearchPresentation() {
+        fullTitle.textSize = 18f
+        fullTitle.maxLines = 1
+        fullTitle.ellipsize = android.text.TextUtils.TruncateAt.END
+        fullTitle.setPadding(dp(6), dp(2), dp(6), dp(6))
+        status.textSize = 16f
+        next.textSize = 16f
+        top.textSize = 16f
+        useRemoteNavigation()
     }
 
     fun useRemoteNavigation() {
@@ -382,26 +385,11 @@ internal class ContinuousCatalogView(
 internal class CatalogPosterCard(context: Context) : LinearLayout(context) {
     val image =
         ImageView(context).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
+            scaleType = ImageView.ScaleType.CENTER_CROP
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-    private val poster = FrameLayout(context)
-    private val rank =
-        TextView(context).apply {
-            textSize = 13f
-            setTextColor(TvStyle.text)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            val density = resources.displayMetrics.density
-            setPadding(
-                (6 * density).toInt(),
-                (3 * density).toInt(),
-                (6 * density).toInt(),
-                (3 * density).toInt(),
-            )
-            setBackgroundColor(Color.argb(200, 15, 18, 24))
-            visibility = GONE
-        }
-    private val title =
+    val poster = FrameLayout(context)
+    val title =
         TextView(context).apply {
             textSize = 14f
             setTextColor(TvStyle.text)
@@ -409,16 +397,19 @@ internal class CatalogPosterCard(context: Context) : LinearLayout(context) {
             minLines = 2
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
+            val density = resources.displayMetrics.density
+            setPadding((2 * density).toInt(), (4 * density).toInt(), (2 * density).toInt(), 0)
         }
-    private val badge =
+    val badge =
         TextView(context).apply {
             textSize = 12f
             setTextColor(TvStyle.muted)
             includeFontPadding = false
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
+            val density = resources.displayMetrics.density
+            setPadding((2 * density).toInt(), (2 * density).toInt(), 0, 0)
         }
-    private var preferredHeight = 0
 
     init {
         orientation = VERTICAL
@@ -427,33 +418,39 @@ internal class CatalogPosterCard(context: Context) : LinearLayout(context) {
             (4 * density).toInt(),
             (4 * density).toInt(),
             (4 * density).toInt(),
-            (9 * density).toInt(),
+            (6 * density).toInt(),
         )
-        val columns = DeviceUi.catalogColumns(context)
-        val width =
-            (resources.displayMetrics.widthPixels * .9f - 14 * density * (columns - 1)) / columns
-        preferredHeight = (width / TvStyle.POSTER_ASPECT).toInt()
+        val defaultWidth =
+            ((resources.displayMetrics.widthPixels * .9f - 14 * density * 5) / 6 - 8 * density)
+                .coerceAtLeast(1f)
+        val defaultHeight = (defaultWidth / TvStyle.POSTER_ASPECT).roundToInt()
         poster.addView(image, FrameLayout.LayoutParams(-1, -1))
-        poster.addView(
-            rank,
-            FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP or android.view.Gravity.START),
-        )
-        addView(poster, LayoutParams(-1, preferredHeight))
+        addView(poster, LayoutParams(-1, defaultHeight))
+        // Keep the original cover free of app labels.
         addView(title)
         addView(badge)
     }
 
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val cardWidth = MeasureSpec.getSize(widthMeasureSpec)
+        if (cardWidth > 0 && MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+            val innerWidth = (cardWidth - paddingLeft - paddingRight).coerceAtLeast(1)
+            val targetHeight = (innerWidth / TvStyle.POSTER_ASPECT).roundToInt()
+            if (poster.layoutParams.height != targetHeight) {
+                poster.layoutParams.height = targetHeight
+            }
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
     fun show(item: Series, position: RankPosition? = null) {
         title.text = item.title
-        badge.text = position?.heat?.takeIf { it.isNotBlank() } ?: item.badge
-        rank.text = position?.rank?.let { "第 $it 名" }.orEmpty()
-        rank.visibility = if (position?.rank != null) VISIBLE else GONE
-        rank.setTextColor(
-            if ((position?.rank ?: Int.MAX_VALUE) <= 3) TvStyle.accent else TvStyle.text
-        )
+        val rankLabel = position?.rank?.let { "第 $it 名" }.orEmpty()
+        badge.text = listOf(rankLabel, position?.heat?.takeIf { it.isNotBlank() } ?: item.badge)
+            .filter(String::isNotBlank).joinToString(" · ")
         contentDescription =
             listOf(
-                    rank.text.toString(),
+                    rankLabel,
                     item.title,
                     item.badge,
                     item.tags,
@@ -463,31 +460,39 @@ internal class CatalogPosterCard(context: Context) : LinearLayout(context) {
                 .filter { it.isNotBlank() }
                 .joinToString("，")
     }
+}
 
-    fun fitHeight(available: Int) {
-        if (available <= 0) return
-        val density = resources.displayMetrics.density
-        val minimumPoster = (32 * density).toInt()
-        val padding = paddingTop + paddingBottom + (8 * density).toInt()
-        val lines =
-            if (available >= padding + title.lineHeight * 2 + badge.lineHeight + minimumPoster) 2
-            else 1
-        if (title.minLines != lines) title.minLines = lines
-        if (title.maxLines != lines) title.maxLines = lines
-        badge.visibility =
-            if (available >= padding + title.lineHeight * lines + badge.lineHeight + minimumPoster)
-                VISIBLE
-            else GONE
-        val reserve =
-            padding +
-                title.lineHeight * lines +
-                if (badge.visibility == VISIBLE) badge.lineHeight else 0
-        val height =
-            minOf(
-                preferredHeight,
-                (available - reserve).coerceAtLeast((32 * resources.displayMetrics.density).toInt()),
-            )
-        if (poster.layoutParams.height != height)
-            poster.layoutParams = poster.layoutParams.apply { this.height = height }
+/** Landscape search rows keep the title readable without oversized posters. */
+internal class SearchResultCard(context: Context) : LinearLayout(context) {
+    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+    val image = ImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+    private val title = TextView(context).apply {
+        textSize = 18f
+        setTextColor(TvStyle.text)
+        minLines = 2
+        maxLines = 2
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        includeFontPadding = false
+    }
+    private val badge = TextView(context).apply {
+        textSize = 14f
+        setTextColor(TvStyle.muted)
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+    }
+    init {
+        orientation = HORIZONTAL
+        gravity = android.view.Gravity.CENTER_VERTICAL
+        setPadding(dp(8), dp(8), dp(8), dp(8))
+        addView(image, LayoutParams(dp(63), dp(90)).apply { rightMargin = dp(12) })
+        val copy = LinearLayout(context).apply { orientation = VERTICAL }
+        copy.addView(title, LayoutParams(-1, -2))
+        copy.addView(badge, LayoutParams(-1, -2))
+        addView(copy, LayoutParams(0, -2, 1f))
+    }
+    fun show(item: Series) {
+        title.text = item.title
+        badge.text = item.badge
+        contentDescription = item.title + "，" + item.badge
     }
 }

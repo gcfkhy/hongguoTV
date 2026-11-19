@@ -82,7 +82,7 @@ class CloudResumePlaybackTest {
         }
     }
 
-    private fun open(activity: MainActivity, resume: Boolean, remote: CloudProgress? = null) {
+    private fun open(activity: MainActivity, resume: Boolean, remote: CloudProgress? = null, fromHome: Boolean = false) {
         MainActivity::class
             .java
             .getDeclaredMethod(
@@ -92,9 +92,11 @@ class CloudResumePlaybackTest {
                 Boolean::class.javaPrimitiveType,
                 CloudProgress::class.java,
                 Boolean::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
             )
             .apply { isAccessible = true }
-            .invoke(activity, series, resume, true, remote, false)
+            .invoke(activity, series, resume, true, remote, false, fromHome, false)
         (get(activity, "workJob") as? Future<*>)?.get(5, TimeUnit.SECONDS)
         ShadowLooper.idleMainLooper()
     }
@@ -103,6 +105,46 @@ class CloudResumePlaybackTest {
         assertEquals("player", get(activity, "screen"))
         assertEquals(index, get(activity, "episodeIndex"))
         assertEquals(position, get(activity, "startPosition"))
+    }
+
+    @Test
+    fun homeStartsPlaybackAndBackOpensEpisodesEvenWithControlsVisible() =
+        fixture { activity, _, _ ->
+            open(activity, true, fromHome = true)
+            assertPlayback(activity, 2, 45000)
+            assertEquals(false, get(activity, "directPlayback"))
+            set(activity, "waitingForFirstFrame", false)
+            (get(activity, "hud") as View).visibility = View.VISIBLE
+            MainActivity::class.java.getDeclaredMethod("goBack").apply { isAccessible = true }.invoke(activity)
+            assertEquals("detail", get(activity, "screen"))
+            assertEquals(false, get(activity, "homePlayback"))
+        }
+
+
+    @Test
+    fun phonePushBackOpensCurrentDetailDuringLoadingAndWithEitherHudState() {
+        for (waiting in listOf(true, false)) for (visible in listOf(true, false)) {
+            fixture { activity, _, account ->
+                val catalog = MainActivity::class.java.getDeclaredMethod("getPhoneCatalog")
+                    .apply { isAccessible = true }.invoke(activity) as PhoneControlCatalog
+                catalog.result(listOf(RelatedWork(series, "", false)))
+                catalog.act(org.json.JSONObject().put("action", "play").put("id", series.id)
+                    .put("scope", account.historyScope).put("source", "history"))
+                (get(activity, "workJob") as? Future<*>)?.get(5, TimeUnit.SECONDS)
+                ShadowLooper.idleMainLooper()
+                assertPlayback(activity, 2, 45000)
+                assertEquals(true, get(activity, "phonePlayback"))
+                set(activity, "waitingForFirstFrame", waiting)
+                (get(activity, "hud") as View).visibility = if (visible) View.VISIBLE else View.GONE
+                MainActivity::class.java.getDeclaredMethod("goBack").apply { isAccessible = true }.invoke(activity)
+                assertEquals("detail", get(activity, "screen"))
+                assertEquals(series.id, (get(activity, "detail") as Detail).series.id)
+                assertEquals(2, get(activity, "episodeIndex"))
+                assertEquals(false, get(activity, "phonePlayback"))
+                assertEquals(false, get(activity, "directPlayback"))
+                assertTrue(texts(activity.findViewById(android.R.id.content)).any { it.contentDescription == "第 3 集" })
+            }
+        }
     }
 
     @Test

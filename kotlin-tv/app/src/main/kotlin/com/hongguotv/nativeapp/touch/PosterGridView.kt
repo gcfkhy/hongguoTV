@@ -37,6 +37,22 @@ internal class PosterGridView(context: Context, private val host: TouchHost) : F
     private var badge: (Series) -> String? = { null }
     private var nearEndFired = false
     private var stateView: View? = null
+    private var lastFirst = -1
+    private var lastTop = 0
+    private var direction = 0
+    private var stationaryCheck = false
+    private var checkPosted = false
+    private val pageStatus = TextView(context).apply {
+        contentDescription = "分页状态"
+        gravity = Gravity.CENTER
+        setTextColor(TouchTheme.muted)
+        setBackgroundColor(TouchTheme.surface)
+        textSize = TouchTheme.TEXT_SECONDARY
+        minHeight = TouchTheme.dp(context, 48)
+        setPadding(TouchTheme.dp(context, 12), TouchTheme.dp(context, 8), TouchTheme.dp(context, 12), TouchTheme.dp(context, 8))
+        visibility = View.GONE
+        setOnClickListener { onRetry() }
+    }
 
     internal val itemCount: Int get() = items.size
 
@@ -48,11 +64,18 @@ internal class PosterGridView(context: Context, private val host: TouchHost) : F
                 visibleItemCount: Int,
                 totalItemCount: Int,
             ) {
-                if (!hasMore || nearEndFired) return
-                if (firstVisibleItem + visibleItemCount >= totalItemCount - 6) {
-                    nearEndFired = true
-                    onNearEnd()
+                val list = view ?: return
+                if (list.childCount == 0 || visibleItemCount <= 0 || totalItemCount <= 0) return
+                val top = list.getChildAt(0).top
+                direction = when {
+                    lastFirst < 0 -> 0
+                    firstVisibleItem > lastFirst || firstVisibleItem == lastFirst && top < lastTop -> 1
+                    firstVisibleItem < lastFirst || firstVisibleItem == lastFirst && top > lastTop -> -1
+                    else -> direction
                 }
+                lastFirst = firstVisibleItem
+                lastTop = top
+                scheduleEndCheck()
             }
 
             override fun onScrollStateChanged(view: AbsListView?, state: Int) = Unit
@@ -85,6 +108,10 @@ internal class PosterGridView(context: Context, private val host: TouchHost) : F
                     true
                 }
             setOnScrollListener(scrollListener)
+            onViewportChanged = { changed ->
+                if (changed) stationaryCheck = true
+                scheduleEndCheck()
+            }
             onPullRefresh = {
                 clearOverlay()
                 onRefresh()
@@ -93,9 +120,61 @@ internal class PosterGridView(context: Context, private val host: TouchHost) : F
 
     init {
         addView(grid, LayoutParams(-1, -1))
+        addView(pageStatus, LayoutParams(-1, -2, Gravity.BOTTOM))
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = View.MeasureSpec.getSize(widthMeasureSpec)
+        val columns = WindowClass.gridColumns((width / resources.displayMetrics.density).toInt())
+        if (grid.numColumns != columns) { grid.numColumns = columns; stationaryCheck = true }
+        var footer = 0
+        if (pageStatus.visibility == View.VISIBLE) {
+            measureChild(pageStatus, widthMeasureSpec, heightMeasureSpec)
+            footer = pageStatus.measuredHeight
+        }
+        (grid.layoutParams as LayoutParams).bottomMargin = footer
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    /** Defer until GridView has laid out its actual last row, not adapter counts alone. */
+    private fun scheduleEndCheck() {
+        if (checkPosted) return
+        checkPosted = true
+        post {
+            checkPosted = false
+            val allowStationary = stationaryCheck
+            stationaryCheck = false
+            if (!hasMore || nearEndFired || visibility != View.VISIBLE || grid.visibility != View.VISIBLE || grid.height <= 0 || grid.childCount == 0) return@post
+            val last = grid.getChildAt(grid.childCount - 1)
+            // With clipToPadding=false, the padding is part of the visible viewport.
+            val viewportBottom = grid.height - if (grid.clipToPadding) grid.paddingBottom else 0
+            val atEnd = grid.lastVisiblePosition == items.lastIndex && last.bottom <= viewportBottom + 1
+            if (!atEnd || direction < 0 && !allowStationary) return@post
+            if (direction == 0 && !allowStationary) return@post
+            nearEndFired = true
+            onNearEnd()
+        }
+    }
+
+    fun recheck() {
+        nearEndFired = false
+        stationaryCheck = true
+        scheduleEndCheck()
+    }
+
+    fun showMoreLoading() { showPageStatus("正在加载更多…", false) }
+    fun showMoreError() { showPageStatus("加载失败，点此重试", true) }
+    private fun showPageStatus(message: String, retry: Boolean) {
+        pageStatus.text = message
+        pageStatus.isEnabled = retry
+        pageStatus.visibility = View.VISIBLE
+        requestLayout()
     }
 
     fun showLoading() {
+        hasMore = false
+        nearEndFired = false
+        pageStatus.visibility = View.GONE
         clearOverlay()
         grid.visibility = View.INVISIBLE
         val loading = ProgressBar(context)
@@ -107,18 +186,29 @@ internal class PosterGridView(context: Context, private val host: TouchHost) : F
         clearOverlay()
         this.badge = badge
         this.items.clear()
-        this.items += items
-        this.hasMore = hasMore
+        this.items += items.distinctBy { it.id }
+        this.hasMore = hasMore && this.items.isNotEmpty()
         nearEndFired = false
+        lastFirst = -1
+        direction = 0
+        stationaryCheck = true
+        pageStatus.visibility = View.GONE
+        grid.setSelection(if (this.items.isEmpty()) AdapterView.INVALID_POSITION else 0)
         grid.visibility = View.VISIBLE
         (grid.adapter as CardAdapter).notifyDataSetChanged()
     }
 
-    fun append(items: List<Series>, hasMore: Boolean) {
-        this.items += items
-        this.hasMore = hasMore
+    fun append(items: List<Series>, hasMore: Boolean): Int {
+        val ids = this.items.mapTo(mutableSetOf()) { it.id }
+        val added = items.filter { ids.add(it.id) }
+        this.items += added
+        this.hasMore = hasMore && added.isNotEmpty()
         nearEndFired = false
+        stationaryCheck = true
+        pageStatus.visibility = View.GONE
         (grid.adapter as CardAdapter).notifyDataSetChanged()
+        requestLayout()
+        return added.size
     }
 
     fun showEmpty(message: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
@@ -136,6 +226,8 @@ internal class PosterGridView(context: Context, private val host: TouchHost) : F
 
     private fun showState(state: View) {
         clearOverlay()
+        hasMore = false
+        pageStatus.visibility = View.GONE
         grid.visibility = View.GONE
         stateView = state
         addView(state, LayoutParams(-1, -1, Gravity.CENTER))
@@ -216,6 +308,12 @@ internal class PosterGridView(context: Context, private val host: TouchHost) : F
     /** GridView that reports a downward pull at the top instead of scrolling. */
     private class PullGridView(context: Context) : GridView(context) {
         var onPullRefresh: () -> Unit = {}
+        var onViewportChanged: (Boolean) -> Unit = {}
+        private var startedAtTop = false
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            super.onLayout(changed, l, t, r, b)
+            onViewportChanged(changed)
+        }
         private var startY = 0f
         private var pulling = false
 
@@ -223,21 +321,23 @@ internal class PosterGridView(context: Context, private val host: TouchHost) : F
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     startY = event.y
+                    startedAtTop = !canScrollVertically(-1)
                     pulling = false
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (firstVisiblePosition == 0 && event.y - startY > TouchTheme.dp(context, 64)) {
+                    if (startedAtTop && !canScrollVertically(-1) && event.y - startY > TouchTheme.dp(context, 64)) {
                         pulling = true
                         return true
                     }
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_UP -> {
                     if (pulling) {
                         pulling = false
-                        onPullRefresh()
+                        if (event.y - startY > TouchTheme.dp(context, 64) && !canScrollVertically(-1)) onPullRefresh()
                         return true
                     }
                 }
+                MotionEvent.ACTION_CANCEL -> { pulling = false; startedAtTop = false }
             }
             return super.onTouchEvent(event)
         }

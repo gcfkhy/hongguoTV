@@ -9,7 +9,8 @@ internal enum class WindowClass {
     Medium,
     Expanded;
 
-    val usesRail: Boolean get() = this != Compact
+    /** Touch browsing always keeps its navigation at the bottom, independent of width. */
+    val usesRail: Boolean get() = false
 
     companion object {
         fun of(widthDp: Int): WindowClass =

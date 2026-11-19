@@ -12,8 +12,8 @@ import android.widget.TextView
 import com.hongguotv.nativeapp.R
 
 /**
- * Root of the touch UI: hosts one page per top-level tab, switches between a
- * bottom bar (compact) and a side rail (medium/expanded), and routes back presses.
+ * Root of the touch UI: hosts one page per top-level tab with bottom navigation
+ * on phones and tablets, and routes back presses.
  */
 internal class TouchShell(
     private val host: TouchHost,
@@ -130,15 +130,13 @@ internal class TouchShell(
     private fun buildNavigation() {
         navigation?.let { root.removeView(it) }
         navItems.clear()
-        val compact = WindowClass.of(host.activity) == WindowClass.Compact
         val bar =
             LinearLayout(host.activity).apply {
-                orientation = if (compact) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+                orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
-                contentDescription = if (compact) "底部导航" else "侧边导航"
+                contentDescription = "底部导航"
                 setBackgroundColor(TouchTheme.background)
-                if (compact) setPadding(0, TouchTheme.dp(host.activity, 4), 0, TouchTheme.dp(host.activity, 4))
-                else setPadding(0, TouchTheme.dp(host.activity, 16), 0, 0)
+                setPadding(0, TouchTheme.dp(host.activity, 4), 0, TouchTheme.dp(host.activity, 4))
             }
         val items =
             listOf(
@@ -173,10 +171,7 @@ internal class TouchShell(
             item.addView(text)
             bar.addView(
                 item,
-                if (compact) LinearLayout.LayoutParams(0, TouchTheme.dp(host.activity, 52), 1f)
-                else LinearLayout.LayoutParams(TouchTheme.dp(host.activity, 72), TouchTheme.dp(host.activity, 72)).apply {
-                    topMargin = TouchTheme.dp(host.activity, 8)
-                },
+                LinearLayout.LayoutParams(0, -1, 1f),
             )
             navItems += NavItem(tab, item, image, text)
         }
@@ -185,21 +180,14 @@ internal class TouchShell(
     }
 
     private fun applyLayout() {
-        val compact = WindowClass.of(host.activity) == WindowClass.Compact
-        val size = TouchTheme.dp(host.activity, if (compact) 56 else 80)
-        navigation?.layoutParams =
-            if (compact) FrameLayout.LayoutParams(-1, size, Gravity.BOTTOM)
-            else FrameLayout.LayoutParams(size, -1, Gravity.START)
-        content.layoutParams =
-            FrameLayout.LayoutParams(-1, -1).apply {
-                if (compact) bottomMargin = size else marginStart = size
-            }
+        // MainActivity's fitsSystemWindows root already reserves system bars once.
+        // Reserve this bar separately, allowing accessibility text to grow vertically.
+        val labelHeight = navItems.maxOfOrNull { it.label.paint.fontMetricsInt.let { metrics -> metrics.bottom - metrics.top } } ?: 0
+        val size = maxOf(TouchTheme.dp(host.activity, 56), TouchTheme.dp(host.activity, 24 + 16) + labelHeight)
+        navigation?.layoutParams = FrameLayout.LayoutParams(-1, size, Gravity.BOTTOM)
+        content.layoutParams = FrameLayout.LayoutParams(-1, -1).apply { bottomMargin = size }
         navItems.forEach { item ->
-            item.container.layoutParams =
-                if (compact) LinearLayout.LayoutParams(0, TouchTheme.dp(host.activity, 52), 1f)
-                else LinearLayout.LayoutParams(TouchTheme.dp(host.activity, 72), TouchTheme.dp(host.activity, 72)).apply {
-                    topMargin = TouchTheme.dp(host.activity, 8)
-                }
+            item.container.layoutParams = LinearLayout.LayoutParams(0, -1, 1f)
         }
     }
 

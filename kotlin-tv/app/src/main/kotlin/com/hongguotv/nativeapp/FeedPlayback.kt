@@ -32,6 +32,9 @@ internal data class TrialClip(
 }
 
 internal interface FeedBackend : Closeable {
+    /** Upper bound consumed by the existing stream selection/fallback pipeline. */
+    fun setMaxQuality(value: Int) = Unit
+
     fun catalog(category: DramaCategory, page: Int): CatalogPage
 
     fun categoryRecommendations(
@@ -46,6 +49,8 @@ internal interface FeedBackend : Closeable {
     /** 仅供无新推荐后的主动恢复；category=null 表示推荐来源。 */
     fun resetRecommendations(category: DramaCategory? = null) = Unit
 
+    fun related(series: Series): List<RelatedWork>? = null
+
     fun detail(series: Series): Detail
 
     fun prepare(detail: Detail): TrialClip
@@ -54,7 +59,17 @@ internal interface FeedBackend : Closeable {
 
     fun trial(series: Series): TrialClip = prepare(detail(series))
 
+    /** Open an exact episode for uninterrupted homepage watching. */
+    fun episode(series: Series, index: Int): TrialClip {
+        val full = detail(series)
+        require(index in full.episodes.indices) { "该集暂不可用" }
+        val prepared = prepare(full.copy(episodes = listOf(full.episodes[index])))
+        return prepared.copy(episodeCount = full.episodes.size, trialEpisodeIndex = index + 1)
+    }
+
     fun preload(series: Series): TrialClip = prefetch(detail(series))
+
+    fun prefetchEpisode(series: Series, index: Int): TrialClip = episode(series, index)
 
     /** 首页展示过一部作品时通知后端，供下次冷启动跳过重复内容。 */
     fun noteDisplayed(
@@ -65,10 +80,11 @@ internal interface FeedBackend : Closeable {
 }
 
 internal class PublicFeedBackend(
-    private val quality: Int,
+    @Volatile private var quality: Int,
     private val http: OkHttpClient =
         OkHttpClient.Builder()
             .connectionPool(feedPool)
+            .cookieJar(com.hongguotv.core.MemoryCookies())
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .callTimeout(35, TimeUnit.SECONDS)
@@ -77,6 +93,8 @@ internal class PublicFeedBackend(
     private val startupCache: FeedStartupCache? = null,
     private val playbackSession: PlaybackDeviceSession = PlaybackDeviceSession.shared,
 ) : FeedBackend {
+    override fun setMaxQuality(value: Int) { quality = com.hongguotv.core.PlaybackQuality.normalize(value) }
+
     companion object {
         // Reuse idle public TLS connections across homepage visits. Dispatchers remain per backend,
         // so cancelling an old page cannot cancel its replacement page's requests.
@@ -85,6 +103,8 @@ internal class PublicFeedBackend(
 
     private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
     private val repository = ContentRepository(http, playbackSession = playbackSession)
+    override fun related(series: Series) = RelatedWorks.ordered(series, repository.related(series.id))
+
     private val recommendationAccount = account
     private val cacheIdentity =
         account?.let {
@@ -186,8 +206,7 @@ internal class PublicFeedBackend(
     ) {
         if (closed.get()) return
         cursor.markSeen(series.id)
-        // 同步落盘：这一条是「下次进来别再看到它」的唯一依据，异步写会和退出时的 close()
-        // 抢跑，导致快照丢失。快照受 64 KiB 与最近 540 条去重记录限制。
+        // Update the shared snapshot immediately; disk persistence must not block D-pad input.
         startupCache?.saveCursor(cacheIdentity, category?.route ?: "recommend", cursor.snapshot())
     }
 
@@ -269,18 +288,64 @@ internal class PublicFeedBackend(
                     }
                     verified
                 }
-        val openedTrial = openTrialEpisode(series, hint, speculative)
+        val openedTrial = try {
+            openTrialEpisode(series, hint, speculative)
+        } catch (problem: EmptyPlaybackResponseException) {
+            // Recommended/persisted first-episode hints are not authoritative. Repeating an
+            // obsolete id cannot recover; use the same detail lookup as full-screen playback.
+            if (speculative) throw problem
+            val full = detail(series)
+            val first = full.episodes.firstOrNull() ?: throw problem
+            if (first == hint.episodeId) throw problem
+            val verified = TrialHint(first, full.episodes.size)
+            val updates = synchronized(trialHints) {
+                trialHints[series.id] = verified
+                startupPages.filterValues { page -> page.items.any { it.id == series.id } }
+                    .map { (source, page) ->
+                        val updated = page.copy(trialHints = page.trialHints + (series.id to verified))
+                        startupPages[source] = updated
+                        source to updated
+                    }
+            }
+            updates.forEach { (source, page) -> startupCache?.save(cacheIdentity, source, page) }
+            openTrialEpisode(series, verified, false)
+        }
         return TrialClip(
             Detail(series, listOf(openedTrial.episodeId)),
             openedTrial.opened.video,
-            hint.episodeCount,
+            synchronized(trialHints) { trialHints[series.id] }?.episodeCount ?: hint.episodeCount,
             openedTrial.opened.track,
             openedTrial.displayIndex,
         )
     }
 
+    override fun episode(series: Series, index: Int): TrialClip {
+        val full = detail(series)
+        val id = full.episodes.getOrNull(index) ?: throw java.io.IOException("该集暂不可用")
+        val opened = open(id)
+        return TrialClip(full.copy(episodes = listOf(id)), opened.video,
+            full.episodes.size, opened.track, index + 1)
+    }
+
+    override fun prefetchEpisode(series: Series, index: Int): TrialClip {
+        val full = detail(series)
+        val id = full.episodes.getOrNull(index) ?: throw java.io.IOException("该集暂不可用")
+        val opened = open(id, speculative = true)
+        try {
+            opened.video.warm(512 * 1024)
+            return TrialClip(full.copy(episodes = listOf(id)), opened.video,
+                full.episodes.size, opened.track, index + 1)
+        } catch (error: Throwable) { opened.video.close(); throw error }
+    }
+
     // 后台只轻量准备一次，不消耗前台恢复额度；成功后立即交付视频索引。
-    override fun preload(series: Series): TrialClip = trial(series, speculative = true)
+    override fun preload(series: Series): TrialClip {
+        val prepared = trial(series, speculative = true)
+        try {
+            prepared.video.warm(512 * 1024)
+            return prepared
+        } catch (error: Throwable) { prepared.close(); throw error }
+    }
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
@@ -310,15 +375,23 @@ internal interface TrialPlayback {
 
     fun load(clip: TrialClip, position: Long, autoplay: Boolean)
 
+    fun setSpeed(value: Float) {}
+
+    fun setFrameMode(value: VideoFrameMode) {}
+
     fun setCurrentIndex(index: Int) {}
 
     fun queue(clip: TrialClip, index: Int) {}
 
     fun remove(seriesId: String) {}
 
+    fun removeClip(clip: TrialClip) {}
+
     fun select(clip: TrialClip, position: Long, autoplay: Boolean): Boolean = false
 
     fun canPrefetch(): Boolean = true
+
+    fun suspendPrefetch() {}
 
     fun pause()
 
@@ -326,9 +399,14 @@ internal interface TrialPlayback {
 
     fun restart()
 
-    fun position(): Long
+    /** Current timeline must explicitly support seeking; unknown/loading media stays disabled. */
+    fun canSeek(): Boolean = false
+
+    fun seekTo(positionMs: Long): Boolean = false
 
     fun duration(): Long = 0
+
+    fun position(): Long
 
     fun clear()
 
@@ -359,7 +437,7 @@ internal fun shouldSelfHealTrial(
         attempts < TRIAL_SELF_HEAL_LIMIT
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-internal class Media3TrialPlayback(context: Context) : TrialPlayback {
+internal class Media3TrialPlayback(context: Context, private var speed: Float = 1f, private val frame: VideoFrameMode = VideoFrameMode.FIT) : TrialPlayback {
     private var currentIndex = 0
     private var preloading = false
     private val preloadBuilder =
@@ -372,7 +450,7 @@ internal class Media3TrialPlayback(context: Context) : TrialPlayback {
                         DefaultPreloadManager.PreloadStatus.TRACKS_SELECTED
                     else
                         when (index - currentIndex) {
-                            1 -> DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(1500L)
+                            1 -> DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(3000L)
                             -1 -> DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(1000L)
                             2,
                             3 -> DefaultPreloadManager.PreloadStatus.TRACKS_SELECTED
@@ -385,28 +463,42 @@ internal class Media3TrialPlayback(context: Context) : TrialPlayback {
                 DefaultLoadControl.Builder()
                     .setBufferDurationsMs(2500, 10000, 500, 1000)
                     .setTargetBufferBytes(6 * 1024 * 1024)
-                    .setPrioritizeTimeOverSizeThresholds(false)
+                    // High-bitrate clips can fill the byte budget before enough playback time
+                    // is buffered. Keep loading to the minimum duration to avoid a stall.
+                    .setPrioritizeTimeOverSizeThresholds(true)
                     .build()
             )
     private val preloadManager = preloadBuilder.build()
-    private val player = preloadBuilder.buildExoPlayer()
+    private val player = preloadBuilder.buildExoPlayer().also { it.addAnalyticsListener(PlaybackDiagnostics("feed")) }
     private val items = linkedMapOf<String, MediaItem>()
+    private val registeredClips = mutableMapOf<String, TrialClip>()
     private val surface =
         PlayerView(context).apply {
             useController = false
             isFocusable = false
-            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            resizeMode = when (frame) {
+                VideoFrameMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                VideoFrameMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                VideoFrameMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            }
+            setKeepContentOnPlayerReset(true)
             setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
             this.player = this@Media3TrialPlayback.player
         }
 
     override fun canPrefetch(): Boolean {
-        val allowed = player.isPlaying && player.totalBufferedDuration >= 1500
+        val allowed = player.isPlaying && player.totalBufferedDuration >= 3000
         if (allowed != preloading) {
             preloading = allowed
             preloadManager.invalidate()
         }
         return allowed
+    }
+
+    override fun suspendPrefetch() {
+        if (!preloading) return
+        preloading = false
+        preloadManager.invalidate()
     }
 
     override val view: View
@@ -493,14 +585,23 @@ internal class Media3TrialPlayback(context: Context) : TrialPlayback {
         preloadManager.invalidate()
     }
 
-    private fun register(clip: TrialClip, index: Int): MediaItem =
-        items.getOrPut(key(clip)) {
+    private fun register(clip: TrialClip, index: Int): MediaItem {
+        val id = key(clip)
+        if (registeredClips[id] !== clip) {
+            // A quality refresh has the same series/episode ID but a NEW body.
+            // Never serve the previous VideoDataSource from the preload registry.
+            items.remove(id)?.let { preloadManager.remove(it) }
+            registeredClips[id] = clip
+        }
+        return items.getOrPut(id) {
             val source = source(clip)
             preloadManager.add(source, index)
             source.mediaItem
         }
+    }
 
     private fun play(clip: TrialClip, position: Long, autoplay: Boolean) {
+        surface.setKeepContentOnPlayerReset(true)
         val item = register(clip, currentIndex)
         activeId = key(clip)
         startedAt = android.os.SystemClock.elapsedRealtime()
@@ -509,7 +610,21 @@ internal class Media3TrialPlayback(context: Context) : TrialPlayback {
             position.coerceAtLeast(0),
         )
         player.prepare()
+        player.setPlaybackSpeed(speed)
         player.playWhenReady = autoplay
+    }
+
+    override fun setSpeed(value: Float) {
+        speed = com.hongguotv.core.PlaybackSpeed.normalize(value)
+        player.setPlaybackSpeed(speed)
+    }
+
+    override fun setFrameMode(value: VideoFrameMode) {
+        surface.resizeMode = when (value) {
+            VideoFrameMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+            VideoFrameMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            VideoFrameMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+        }
     }
 
     override fun load(clip: TrialClip, position: Long, autoplay: Boolean) =
@@ -522,7 +637,18 @@ internal class Media3TrialPlayback(context: Context) : TrialPlayback {
 
     override fun remove(seriesId: String) {
         val id = items.keys.firstOrNull { it.startsWith("$seriesId:") } ?: return
-        if (id != activeId) items.remove(id)?.let { preloadManager.remove(it) }
+        if (id != activeId) {
+            registeredClips.remove(id)
+            items.remove(id)?.let { preloadManager.remove(it) }
+        }
+    }
+
+    override fun removeClip(clip: TrialClip) {
+        val id = key(clip)
+        if (id != activeId) {
+            registeredClips.remove(id)
+            items.remove(id)?.let { preloadManager.remove(it) }
+        }
     }
 
     override fun select(clip: TrialClip, position: Long, autoplay: Boolean): Boolean {
@@ -544,17 +670,32 @@ internal class Media3TrialPlayback(context: Context) : TrialPlayback {
         player.play()
     }
 
-    override fun position() = player.currentPosition.coerceAtLeast(0)
+    override fun canSeek(): Boolean =
+        activeId != null && player.currentMediaItem?.mediaId == activeId &&
+            player.isCurrentMediaItemSeekable && player.duration > 0 &&
+            (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED)
+
+    override fun seekTo(positionMs: Long): Boolean {
+        if (!canSeek()) return false
+        // Reuse the current ExoPlayer/source and leave playWhenReady unchanged.
+        player.seekTo(positionMs.coerceIn(0, duration()))
+        return true
+    }
 
     override fun duration() = player.duration.coerceAtLeast(0)
 
+    override fun position() = player.currentPosition.coerceAtLeast(0)
+
     override fun clear() {
+        // Leaving a series must not leave its last frame over another title or an error.
+        surface.setKeepContentOnPlayerReset(false)
         activeId = null
         preloading = false
         player.stop()
         player.clearMediaItems()
         preloadManager.reset()
         items.clear()
+        registeredClips.clear()
     }
 
     override fun release() {
@@ -563,5 +704,6 @@ internal class Media3TrialPlayback(context: Context) : TrialPlayback {
         player.release()
         preloadManager.release()
         items.clear()
+        registeredClips.clear()
     }
 }

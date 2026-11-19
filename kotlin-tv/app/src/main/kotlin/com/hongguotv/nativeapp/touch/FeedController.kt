@@ -47,6 +47,8 @@ internal class FeedController(
 
         /** The trial reached its end; the TV screen opens its action bar. */
         fun onEnded() = Unit
+
+        fun onInlineEpisodeStatus(value: TrialStatus) = Unit
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -72,6 +74,7 @@ internal class FeedController(
     private var closed = false
     private var manuallyStarted: String? = null
     private var failed = false
+    private var exactEpisode = false
     private var trialRecoveryAttempts = 0
     private var trialPreparationUntil = 0L
     private var trialRecovery: Runnable? = null
@@ -81,6 +84,8 @@ internal class FeedController(
     private var healTarget: String? = null
     private var healAttempts = 0
     private var pendingTrial: Runnable? = null
+
+    private var mediaGeneration = 0L
 
     var clip: TrialClip? = null
         private set
@@ -111,6 +116,67 @@ internal class FeedController(
 
     fun setForeground(value: Boolean) {
         if (value) resume() else pause()
+    }
+
+    /** Selecting an episode supersedes queued feed preparation, not the current video. */
+    fun cancelPendingForEpisode() {
+        // A completed request may still own the current video's body read.
+        // Keep that video alive while the requested episode is being prepared.
+        if (loading || recovering) cancelRequest()
+        cancelPrefetch()
+    }
+
+    /** Replace media on the existing playback/view, retaining the old clip until load succeeds. */
+    fun replaceEpisode(next: TrialClip, preservePlayback: Boolean = false): Boolean {
+        if (closed || !active || current?.id != next.detail.series.id) return false
+        cancelPrefetch()
+        val previous = clip
+        val previousPosition = playback.position()
+        val previousPaused = state.userPaused
+        val previousEnded = state.ended
+        val previousIndex = state.episodeIndex
+        val previousExact = exactEpisode
+        val previousManual = manuallyStarted
+        state.position = if (preservePlayback) previousPosition else 0
+        state.userPaused = preservePlayback && previousPaused
+        state.ended = preservePlayback && previousEnded
+        manuallyStarted = if (preservePlayback) previousManual else current?.id
+        exactEpisode = true
+        failed = false
+        listener.onStatus(null)
+        try {
+            attach(next)
+        } catch (_: Exception) {
+            clip = previous
+            exactEpisode = previousExact
+            manuallyStarted = previousManual
+            state.position = previousPosition
+            state.episodeIndex = previousIndex
+            state.userPaused = previousPaused
+            state.ended = previousEnded
+            if (previous != null) runCatching { playback.load(previous, previousPosition, !previousPaused && !previousEnded && active) }
+            listener.onTrial(previous)
+            listener.onPlaying(previous != null && !previousPaused && !previousEnded && active)
+            return false
+        }
+        // A completed feed request may still own the old video's body. Only
+        // release it after the replacement was accepted, so rollback stays viable.
+        cancelRequest()
+        if (previous != null && previous !== next) {
+            runCatching { playback.removeClip(previous) }
+            runCatching { previous.close() }
+        }
+        return true
+    }
+
+    /** Invalidate media prepared under the previous cap, not the current playing clip. */
+    fun changeQuality(value: Int) {
+        cancelPendingForEpisode()
+        clearCache()
+        backend.setMaxQuality(value)
+        if (active && clip == null) {
+            if (current != null) loadCurrent() else loadPage(false)
+        }
     }
 
     fun next() = move(1)
@@ -172,6 +238,38 @@ internal class FeedController(
         listener.onPlaying(active && !state.userPaused && !state.ended && clip != null)
         listener.onStatus(if (state.userPaused) "试播已暂停" else null)
         listener.onChange()
+    }
+
+    internal data class SeekSession(
+        val generation: Long,
+        val clip: TrialClip,
+        val durationMs: Long,
+        val paused: Boolean,
+    )
+
+    fun beginSeek(): SeekSession? {
+        val current = clip ?: return null
+        if (closed || !active || loading || failed || recovering || !playback.canSeek()) return null
+        val duration = playback.duration()
+        if (duration <= 0) return null
+        return SeekSession(mediaGeneration, current, duration, state.userPaused || state.ended)
+    }
+
+    fun seekTo(session: SeekSession, positionMs: Long): Boolean {
+        val current = beginSeek() ?: return false
+        if (current.generation != session.generation || current.clip !== session.clip ||
+            current.durationMs != session.durationMs) return false
+        val target = positionMs.coerceIn(0, current.durationMs)
+        if (!runCatching { playback.seekTo(target) }.getOrDefault(false)) return false
+        state.position = target
+        state.ended = target == current.durationMs
+        state.userPaused = session.paused || state.ended
+        if (state.userPaused) playback.pause()
+        listener.onStatus(if (state.userPaused) "试播已暂停" else null)
+        listener.onProgress(target, current.durationMs)
+        listener.onPlaying(active && !state.userPaused && !state.ended)
+        listener.onChange()
+        return true
     }
 
     /** 收藏等外部操作暂停试播，但保持当前页的前后台状态。 */
@@ -264,16 +362,20 @@ internal class FeedController(
         keepPlayer: Boolean = false,
         keepPrefetch: Boolean = false,
     ) {
+        mediaGeneration++
         remember()
         cancelRequest()
         if (!keepPrefetch) cancelPrefetch()
         if (!keepPlayer) playback.clear()
         clip?.let {
-            if (retain && !failed) {
+            // Feed caches are first-trial intents; a manual episode must not
+            // come back as a cached first-trial after switching series.
+            if (retain && !failed && !exactEpisode) {
                 cachedTrials.put(it.detail.series.id, CachedTrial(it))?.let(::closeCached)
             } else it.close()
         }
         clip = null
+        exactEpisode = false
         listener.onTrial(null)
     }
 
@@ -473,8 +575,10 @@ internal class FeedController(
     }
 
     private fun attach(next: TrialClip) {
+        mediaGeneration++
         if (!autoPreview && manuallyStarted != next.detail.series.id) state.userPaused = true
         clip = next
+        state.episodeIndex = next.trialEpisodeIndex - 1
         listener.onTrial(next)
         listener.onSeries(state.current, state.index)
         val autoplay = active && !state.userPaused && !state.ended
@@ -662,6 +766,25 @@ internal class FeedController(
     fun onPlaybackStatus(value: TrialStatus) {
         if (closed) return
         if (clip == null) return
+        if (exactEpisode) {
+            when (value) {
+                TrialStatus.ERROR -> playback.pause()
+                TrialStatus.READY -> failed = false
+                TrialStatus.ENDED -> {
+                    remember()
+                    state.ended = true
+                    state.userPaused = true
+                    listener.onEnded()
+                }
+                else -> Unit
+            }
+            // Exact manual selections must not recover by silently replacing them
+            // with backend.trial(first episode), or show a whole-video error panel.
+            listener.onInlineEpisodeStatus(value)
+            listener.onPlaying(active && !state.userPaused && !state.ended && value != TrialStatus.ERROR)
+            listener.onChange()
+            return
+        }
         when (value) {
             TrialStatus.BUFFERING -> listener.onStatus("正在加载第一集…")
             TrialStatus.READY -> {

@@ -37,7 +37,7 @@ import org.robolectric.shadows.ShadowLooper
 @Config(sdk = [26], qualifiers = "w411dp-h891dp-port")
 @LooperMode(LooperMode.Mode.PAUSED)
 class HomePageTest {
-    private class Backend(private val count: Int = 3, private val failure: Throwable? = null) : FeedBackend {
+    private class Backend(private val count: Int = 3, private val failure: Throwable? = null, private val prepareFailure: Throwable? = null) : FeedBackend {
         val categoryCalls = mutableListOf<DramaCategory>()
 
         override fun catalog(category: DramaCategory, page: Int) = CatalogPage(emptyList(), false)
@@ -58,8 +58,10 @@ class HomePageTest {
 
         override fun detail(series: Series) = Detail(series, listOf("${series.id}01"))
 
-        override fun prepare(detail: Detail) =
-            TrialClip(detail, RemoteVideo(OkHttpClient(), StreamInfo("https://example.com/video", null, "test")))
+        override fun prepare(detail: Detail): TrialClip {
+            prepareFailure?.let { throw it }
+            return TrialClip(detail, RemoteVideo(OkHttpClient(), StreamInfo("https://example.com/video", null, "test")))
+        }
 
         override fun close() = Unit
     }
@@ -178,10 +180,10 @@ class HomePageTest {
     }
 
     @Test
-    fun watchWholeSeriesOpensTheDetail() {
+    fun commentsActionStillOpensTheFullSeriesDetail() {
         val (page, _) = launch()
         try {
-            texts(page.view).first { it.text == "看全集" }.performClick()
+            (field(page, "commentsButton") as View).performClick()
             assertEquals(listOf("r1"), host.opened.map { it.first.id })
             assertEquals(listOf(false), host.opened.map { it.second })
         } finally {
@@ -211,4 +213,71 @@ class HomePageTest {
             page.close()
         }
     }
+    private fun assertOnlyOriginalThreeActions(page: HomePage) {
+        page.view.measure(
+            View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY),
+        )
+        page.view.layout(0, 0, 1080, 1920)
+        val actions = field(page, "actions") as ViewGroup
+        val visible = (0 until actions.childCount).map { actions.getChildAt(it) }.filter { it.visibility != View.GONE }
+        assertEquals(listOf("收藏", "选集", "评论"), visible.map { it.contentDescription.toString() })
+        assertEquals("no hidden button margin or empty slot", actions.paddingTop + actions.paddingBottom + visible.sumOf {
+            val lp = it.layoutParams as ViewGroup.MarginLayoutParams
+            it.measuredHeight + lp.topMargin + lp.bottomMargin
+        }, actions.measuredHeight)
+        assertTrue("orange action is absent from touch hit/accessibility hierarchy", texts(actions).none { it.text == "看全集" })
+        host.opened.clear()
+        val bounds = android.graphics.Rect(0, 0, actions.width, actions.height)
+        (page.view as ViewGroup).offsetDescendantRectToMyCoords(actions, bounds)
+        val down = android.os.SystemClock.uptimeMillis()
+        page.view.dispatchTouchEvent(motion(MotionEvent.ACTION_DOWN, bounds.centerX().toFloat(), bounds.bottom + 12f, down, down))
+        page.view.dispatchTouchEvent(motion(MotionEvent.ACTION_UP, bounds.centerX().toFloat(), bounds.bottom + 12f, down, down + 60))
+        assertTrue("no transparent full-series hit target under remaining actions", host.opened.isEmpty())
+        val favoriteBefore = host.favoriteState
+        visible[0].performClick()
+        assertEquals(!favoriteBefore, host.favoriteState)
+        visible[1].performClick()
+        visible[2].performClick()
+        assertEquals("only comments keeps the detail route; episodes now stays inline", listOf(page.controller.current!!.id), host.opened.map { it.first.id })
+        assertTrue("close inline picker without changing playback", page.onBack())
+        assertTrue(host.opened.all { !it.second })
+    }
+
+    private fun exerciseHiddenActionAcrossFeedUpdates() {
+        val (page, playback) = launch()
+        try {
+            assertEquals("r1", playback.loaded)
+            assertOnlyOriginalThreeActions(page)
+            val down = android.os.SystemClock.uptimeMillis()
+            page.stage.dispatchTouchEvent(motion(MotionEvent.ACTION_DOWN, 540f, 1600f, down, down))
+            page.stage.dispatchTouchEvent(motion(MotionEvent.ACTION_MOVE, 540f, 1300f, down, down + 100))
+            page.stage.dispatchTouchEvent(motion(MotionEvent.ACTION_UP, 540f, 1300f, down, down + 100))
+            pump(page)
+            assertEquals("r2", playback.loaded)
+            assertOnlyOriginalThreeActions(page)
+            page.controller.refresh()
+            pump(page)
+            assertEquals("r1", playback.loaded)
+            assertOnlyOriginalThreeActions(page)
+        } finally { page.close() }
+    }
+
+    @Test fun phoneHidesOnlyOrangeActionOnLoadSwipeAndRefresh() = exerciseHiddenActionAcrossFeedUpdates()
+
+    @Test
+    @Config(qualifiers = "w800dp-h600dp-land")
+    fun tabletHidesOnlyOrangeActionOnLoadSwipeAndRefresh() = exerciseHiddenActionAcrossFeedUpdates()
+
+    @Test fun preparationFailureRetainsItsSeparateFullSeriesFallback() {
+        val (page, _) = launch(Backend(prepareFailure = java.io.IOException("fixture preparation failure")))
+        try {
+            val fallback = field(page, "statusWatchButton") as View
+            assertEquals(View.VISIBLE, fallback.visibility)
+            assertTrue(fallback.performClick())
+            assertEquals(listOf("r1"), host.opened.map { it.first.id })
+            assertEquals(listOf(false), host.opened.map { it.second })
+        } finally { page.close() }
+    }
+
 }
