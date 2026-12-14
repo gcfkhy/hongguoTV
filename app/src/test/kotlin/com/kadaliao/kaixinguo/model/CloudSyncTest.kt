@@ -192,6 +192,69 @@ class CloudSyncTest {
         assertEquals(listOf("999","777"), api.added)
     }
 
+    @Test fun failedResumeAndBufferingNeverUploadTheRewindButPlaybackDoes() = runTest {
+        val catalog = FakeCatalog().apply {
+            playable("124", 2)
+            episodes["124"] = listOf(Episode(id = "456", seriesId = "124", number = 2, playable = true))
+        }
+        val api = FakeService()
+        val video = FakeVideo()
+        val m = testModel(backgroundScope, catalog, video)
+        m.history.record(Watch("124", episode = 2, position = 30.0, duration = 45.0, total = 2))
+        val before = m.history.get("124")
+        val s = session(api, m)
+        s.connect(credentials, false)
+        val who = s.owner!!
+
+        // The episode is listed but its playback request fails.
+        m.playSeason("124")
+        runCurrent()
+        assertTrue(m.player.state is PlayerState.Failed)
+        assertEquals(before, m.history.get("124"))
+        assertEquals(0, m.library.journal.count)
+        s.pull(who)
+        assertEquals(0, api.writes)
+
+        catalog.playbacks["456"] = catalog.playbacks.getValue("124e2")
+        m.player.retry()
+        runCurrent()
+        assertEquals(27.0, video.position, 0.0)
+        video.reports(TimeControl.WAITING)
+        video.reports(TimeControl.PAUSED)
+        assertEquals(before, m.history.get("124"))
+        assertEquals(0, m.library.journal.count)
+
+        video.reports(TimeControl.PLAYING)
+        video.duration = 45.0
+        video.position = 34.0
+        video.reports(TimeControl.PAUSED)
+        s.pull(who)
+        assertEquals(1, api.writes)
+        assertEquals(34_000L, api.progress?.position)
+    }
+
+    @Test fun openingAnUnplayedEpisodeStaysLocalAndKeepsTheLastRealEdit() = runTest {
+        val catalog = FakeCatalog().apply { playable("124", 2) }
+        val video = FakeVideo()
+        val m = testModel(backgroundScope, catalog, video)
+        val s = session(FakeService(), m)
+        s.connect(credentials, false)
+        m.player.play("124", 1)
+        runCurrent()
+        assertEquals(1, m.history.get("124")?.episode)
+        assertEquals(0, m.library.journal.count)
+        video.reports(TimeControl.PLAYING)
+        video.position = 8.0
+        video.reports(TimeControl.PAUSED)
+        val edit = m.library.journal.pending.single()
+        m.player.play("124", 2, paused = true)
+        runCurrent()
+        m.player.leaveApp()
+        assertEquals(edit, m.library.journal.pending.single())
+        assertEquals(1, m.history.get("124")?.episode)
+        assertEquals(8.0, m.history.get("124")!!.position, 0.0)
+    }
+
     @Test fun switchedAccountsDisabledUploadsAndRemovedRowsNeverLeak() = runTest {
         val api = FakeService()
         val m = testModel(backgroundScope)

@@ -22,15 +22,15 @@ internal fun missingTitle(id: String, title: String) =
     title.isBlank() || title.trim().removePrefix("剧集").trim() == id
 
 internal val Fav.incomplete get() = missingTitle(seriesID, title) || cover.isBlank()
+
+/** Share information about the show, keeping folders and reservations local to their own shelf. */
 internal fun Fav.withFallback(other: Fav): Fav = copy(
     title = if (missingTitle(seriesID, title) && !missingTitle(seriesID, other.title)) other.title else title,
     cover = cover.ifBlank { other.cover },
     episodes = maxOf(episodes, other.episodes),
-    folder = folder.ifBlank { other.folder },
     kind = kind.ifBlank { other.kind },
     season = season.takeIf { it > 0 } ?: other.season,
     updating = if (kind.isBlank()) other.updating else updating,
-    reserved = reserved || other.reserved,
 )
 
 internal fun Watch.asFav() = Fav(seriesID, title, cover, total, updated)
@@ -56,10 +56,9 @@ internal fun mergedFavorites(local: List<Fav>, incoming: List<Fav>): List<Fav> {
     val result = local.associateByTo(linkedMapOf()) { it.seriesID }
     for (row in incoming) {
         val old = result[row.seriesID]
-        result[row.seriesID] = when {
-            old == null -> row
-            row.added > old.added -> row.withFallback(old).copy(folder = old.folder.ifBlank { row.folder })
-            else -> old.withFallback(row)
+        result[row.seriesID] = if (old == null) row else {
+            val item = if (row.added > old.added) row.withFallback(old) else old.withFallback(row)
+            item.copy(folder = old.folder.ifBlank { row.folder }, reserved = old.reserved || row.reserved)
         }
     }
     return result.values.sortedByDescending { it.added }

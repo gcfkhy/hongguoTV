@@ -98,6 +98,34 @@ class MyLibraryTest {
         assertTrue(lib.entries(ShelfTab.RESERVATIONS).isEmpty())
     }
 
+    @Test fun removingALikedShowFromItsFolderSurvivesTheNextMerge() = runTest {
+        val lib = testModel(backgroundScope).library
+        val item = Fav("555", "测试剧")
+        lib.favorites.add(item.copy(folder = "周末"))
+        lib.likes.add(item)
+        lib.reuseDetails()
+        assertEquals("", lib.likes.list.single().folder)
+        lib.favorites.replace(lib.favorites.list.map { it.copy(folder = "") })
+        // Older versions could also have copied the folder onto the like.
+        lib.likes.replace(listOf(item.copy(folder = "周末")))
+        lib.merge(CollectionBackup(emptyList(), listOf(item), emptyList(), emptyList()))
+        assertEquals("", lib.favorites.list.single().folder)
+    }
+
+    @Test fun unavailableShowsDoNotStarveLaterCoverLookups() = runTest {
+        val catalog = FakeCatalog()
+        catalog.series["104"] = Series(id = "104", title = "第四部", coverUrl = cover)
+        val lib = testModel(backgroundScope, catalog).library
+        lib.favorites.replace((101..104).map { Fav(it.toString(), "剧集 $it") })
+        lib.fillDetails(catalog, lib.favorites.list)
+        assertEquals(3, catalog.calls.size)
+        lib.fillDetails(catalog, lib.favorites.list)
+        assertEquals("getSeries:104", catalog.calls.last())
+        assertEquals(4, catalog.calls.size)
+        assertEquals(cover, lib.favorites.list.last().cover)
+        assertEquals("第四部", lib.favorites.list.last().title)
+    }
+
     @Test fun journalSurvivesRestartOnlyForTheVerifiedOwner() {
         val dir = tempDir()
         val journal = SyncJournal(dir)

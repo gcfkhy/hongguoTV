@@ -178,6 +178,11 @@ class History(dir: File) {
 
     fun get(id: String): Watch? = list.firstOrNull { it.seriesID == id }
 
+    /** Keep a first visit locally without replacing a resume point or scheduling an upload. */
+    internal fun noteOpened(item: Watch) {
+        if (get(item.seriesID) == null) replace(listOf(item) + list)
+    }
+
     /** Moves w to the front. The episodes watched before stay watched, with w's own added. */
     fun record(w: Watch) {
         val old = get(w.seriesID)

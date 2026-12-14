@@ -8,6 +8,9 @@ import org.json.JSONObject
 import java.io.File
 import java.net.URI
 
+private const val DETAIL_RETRY_MS = 300_000L
+private const val INDIVIDUAL_LOOKUPS_PER_BATCH = 3
+private val seriesIdPattern = Regex("[0-9]{1,30}")
 
 /** Only read a series number. Received text never becomes a URL to fetch. */
 fun shareId(text: String): String? {
@@ -167,26 +170,29 @@ class Library(dir: File, val history: History, val favorites: Favorites) {
         try {
             reuseDetails()
             val now = System.currentTimeMillis()
-            val ids = rows.asSequence().distinctBy { it.seriesID }
-                .filter { it.seriesID.matches(Regex("[0-9]{1,30}")) }
+            val requested = rows.asSequence()
+                .filter { it.seriesID.matches(seriesIdPattern) }
                 .filter { force || it.incomplete || it.episodes == 0 || it.kind.isBlank() }
-                .map { it.seriesID }
-                .filter { force || now - (checked[it] ?: 0L) >= 300_000L }
-                .toList()
+                .groupBy { it.seriesID }
+            // Try unvisited rows first, including on a manual refresh after a failed batch.
+            val ids = requested.keys.filter { force || now - (checked[it] ?: 0L) >= DETAIL_RETRY_MS }
+                .sortedBy { checked[it] ?: 0L }
             if (ids.isEmpty()) return
             loadingDetails = true
             for (batch in ids.chunked(10)) {
                 val details = attempt { catalog.getSeriesBatch(batch) }.getOrNull().orEmpty()
                     .mapNotNull { it.series }.filter { it.id in batch }.associateBy { it.id }.toMutableMap()
-                val missing = rows.filter {
-                    it.seriesID in batch && it.incomplete &&
-                        (details[it.seriesID]?.let { s -> it.withFallback(favoriteFromSeries(s)).incomplete } ?: true)
-                }.distinctBy { it.seriesID }
-                for (item in missing.take(3)) {
-                    val result = attempt { catalog.getSeries(item.seriesID) }.getOrNull() ?: continue
-                    if (result.id == item.seriesID) details[result.id] = result
+                val missing = batch.filter { id ->
+                    val extra = details[id]?.let(::favoriteFromSeries)
+                    requested.getValue(id).any { it.incomplete && (extra == null || it.withFallback(extra).incomplete) }
                 }
-                batch.forEach { checked[it] = now }
+                for (id in missing.take(INDIVIDUAL_LOOKUPS_PER_BATCH)) {
+                    val result = attempt { catalog.getSeries(id) }.getOrNull() ?: continue
+                    if (result.id == id) details[id] = result
+                }
+                // Rows outside the fallback budget have not had a chance yet.
+                val deferred = missing.drop(INDIVIDUAL_LOOKUPS_PER_BATCH)
+                for (id in batch) if (id !in deferred) checked[id] = now
                 patchDetails(details.mapValues { favoriteFromSeries(it.value) }, true)
                 if (details.isEmpty() && missing.isNotEmpty()) break
             }

@@ -2,7 +2,7 @@
 package com.kadaliao.kaixinguo.model
 
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import org.json.JSONObject
 import java.io.File
@@ -18,7 +18,7 @@ internal class SyncJournal(dir: File) {
     private val file = JSONFile(File(dir, "sync-state.json"), { s: String -> s }, { it })
     private var bound = ""
     private val entries = linkedMapOf<String, Change>()
-    var count by mutableStateOf(0)
+    var count by mutableIntStateOf(0)
         private set
     val pending get() = entries.values.filterNot { it.hidden }
 

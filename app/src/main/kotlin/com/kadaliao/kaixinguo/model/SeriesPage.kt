@@ -48,7 +48,11 @@ class SeriesPage internal constructor(val id: String) {
         return list.getOrNull(i + offset)?.takeIf { it.seriesId.isNotBlank() && it.seriesId != id }
     }
 
-    fun nextSeason(): Season? = adjacentSeason(1)?.takeIf { it.episodeCount > 0 }
+    /** A gap in the episode list is not the end of a season. */
+    internal fun nextSeasonAfter(number: Int): Season? {
+        if (lastEpisode()?.number != number) return null
+        return adjacentSeason(1)?.takeIf { it.episodeCount > 0 }
+    }
 
     internal fun previousSeason(): Season? = adjacentSeason(-1)
 

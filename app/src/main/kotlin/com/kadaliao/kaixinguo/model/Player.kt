@@ -240,6 +240,7 @@ class Player internal constructor(
     private enum class PendingStart { NUMBER, SEASON_END }
     private var pending: PendingStart? = null
     private var episodeID = "" // the episode the video plays
+    private var hasPlayed = false
     private val futures = HashMap<String, Future>()
     private var sleepJob: Job? = null
     private var ticker: Job? = null
@@ -319,23 +320,24 @@ class Player internal constructor(
             return
         }
         val sp = savedPage ?: normal
+        pending = if (seasonEnd) PendingStart.SEASON_END else PendingStart.NUMBER
         if (sp.series == null) {
-            pending = if (seasonEnd) PendingStart.SEASON_END else PendingStart.NUMBER
             if (!sp.loading) app.loadSeries(sp)
             return
         }
-        startEpisode(sp)
+        fillPending(sp)
     }
 
     /** Starts the episode that waited for its series, or says why it can't. */
     internal fun fillPending(sp: SeriesPage) {
         val target = pending ?: return
-        if (seriesID != sp.id) return
-        pending = null
+        if (seriesID != sp.id || state != PlayerState.Resolving) return
         if (sp.series == null) {
+            // Keep the requested destination for a retry, without starting on a background refresh.
             state = PlayerState.Failed(friendly(sp.error))
             return
         }
+        pending = null
         // The album's episode count can lag the actual list when starting in a later season.
         if (target == PendingStart.SEASON_END) sp.lastEpisode()?.let { number = it.number }
         startEpisode(sp)
@@ -358,7 +360,7 @@ class Player internal constructor(
         state = PlayerState.Resolving
         played = 0
         sp.reveal(number)
-        record(sp, number, start, 0.0, finished = false)
+        watch(sp, 0.0, 0.0, finished = false)?.let(app.history::noteOpened)
         val saved = if (savedPage == null) null else app.downloads.get(sp.id, number)?.takeIf { !video.remote && it.episodeId == ep.id }
         if (savedPage != null && saved == null) {
             state = PlayerState.Failed("下载已移除或过期，请联网重新下载")
@@ -456,8 +458,9 @@ class Player internal constructor(
 
     /** Lets the episode go, as another starts; `keep` leaves it on screen, paused, until the next replaces it. */
     private fun stopItem(keep: Boolean = false) {
-        video.pause()
         episodeID = "" // what the old item does no longer counts
+        hasPlayed = false
+        video.pause()
         if (!keep) video.clear()
     }
 
@@ -578,6 +581,10 @@ class Player internal constructor(
     /** Tries the episode again, afresh, from where the viewer got to. */
     fun retry() {
         val id = seriesID ?: return
+        if (pending == PendingStart.SEASON_END) {
+            play(id, number, seasonEnd = true)
+            return
+        }
         var from = start
         val w = app.history.get(id)
         if (w != null && w.episode == number && !w.finished) from = maxOf(from, w.position - 3)
@@ -731,6 +738,7 @@ class Player internal constructor(
         when (status) {
             TimeControl.PLAYING -> if (state != PlayerState.Playing) {
                 state = PlayerState.Playing
+                hasPlayed = true
                 prefetch(sp)
             }
             TimeControl.WAITING -> if (state == PlayerState.Playing) state = PlayerState.Buffering
@@ -802,17 +810,17 @@ class Player internal constructor(
         if (next != null && next.playable) {
             resolve(next)
         } else {
-            sp.nextSeason()?.let { app.seriesPage(it.seriesId) } // its episodes, ready to go on
+            sp.nextSeasonAfter(number)?.let { app.seriesPage(it.seriesId) }
         }
     }
 
     private fun progress() {
-        if (episodeID.isEmpty() || !video.hasItem) return
+        if (!hasPlayed || episodeID.isEmpty() || !video.hasItem) return
         val sp = page ?: return
         val t = video.position
         if (!t.isFinite() || t <= 0) return
         val d = video.duration
-        record(sp, number, t, if (d.isFinite()) d else 0.0, finished = false)
+        watch(sp, t, if (d.isFinite()) d else 0.0, finished = false)?.let(app.history::record)
     }
 
     /** On to the next episode, or the next season's first, unless the sleep timer stops here. */
@@ -820,7 +828,7 @@ class Player internal constructor(
         val sp = page ?: return
         episodeID = "" // the pause that follows the end is no progress
         val endedDuration = video.duration.takeIf { it.isFinite() && it > 0 } ?: 0.0
-        record(sp, number, 0.0, endedDuration, finished = true)
+        watch(sp, 0.0, endedDuration, finished = true)?.let(app.history::record)
         if (sleep == Sleep.EndOfEpisode) {
             chooseSleep(Sleep.Off)
             return
@@ -828,14 +836,12 @@ class Player internal constructor(
         if (app.library.autoplay) app.following(sp, number)?.let { play(it.first, it.second) }
     }
 
-    private fun record(sp: SeriesPage, n: Int, position: Double, duration: Double, finished: Boolean) {
-        val s = sp.series ?: return
-        app.history.record(
-            Watch(
-                seriesID = sp.id, title = s.title, cover = s.coverUrl, episode = n, position = position,
-                duration = duration, total = maxOf(s.episodeCount, sp.episodes.size), finished = finished,
-                watched = if (watchedEnough(position, duration, finished)) listOf(n) else emptyList(),
-            ),
+    private fun watch(sp: SeriesPage, position: Double, duration: Double, finished: Boolean): Watch? {
+        val s = sp.series ?: return null
+        return Watch(
+            seriesID = sp.id, title = s.title, cover = s.coverUrl, episode = number, position = position,
+            duration = duration, total = maxOf(s.episodeCount, sp.episodes.size), finished = finished,
+            watched = if (watchedEnough(position, duration, finished)) listOf(number) else emptyList(),
         )
     }
 }

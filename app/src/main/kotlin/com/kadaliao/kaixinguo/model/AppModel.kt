@@ -408,9 +408,7 @@ class AppModel(
     /** The episode after episode n: the next of the season, else the first of the next season. */
     fun following(sp: SeriesPage, n: Int): Pair<String, Int>? {
         sp.episode(n + 1)?.let { next -> return if (next.playable) sp.id to next.number else null }
-        if (sp.lastEpisode()?.number != n) return null
-        sp.nextSeason()?.let { ns -> return ns.seriesId to 1 }
-        return null
+        return sp.nextSeasonAfter(n)?.let { it.seriesId to 1 }
     }
 
     /** Only episode one can cross back. A gap within a season is not a season boundary. */
@@ -433,7 +431,10 @@ class AppModel(
         if (w == null || sp.episodes.isEmpty()) return Resume(sp.id, 1, 0.0, "播放第 1 集")
         if (w.finished) {
             if (sp.episode(w.episode + 1) != null) return Resume(sp.id, w.episode + 1, 0.0, "播放第 ${w.episode + 1} 集")
-            sp.nextSeason()?.let { ns -> return Resume(ns.seriesId, 1, 0.0, "播放" + seasonLabel(ns)) }
+            sp.nextSeasonAfter(w.episode)?.let { ns -> return Resume(ns.seriesId, 1, 0.0, "播放" + seasonLabel(ns)) }
+            if (sp.episode(w.episode) != null && sp.episodes.any { it.number > w.episode }) {
+                return Resume(sp.id, w.episode, 0.0, "重播第 ${w.episode} 集")
+            }
             return Resume(sp.id, 1, 0.0, "从头再看")
         }
         return Resume(sp.id, w.episode, maxOf(0.0, w.position - 3), "继续看第 ${w.episode} 集")

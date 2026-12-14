@@ -118,6 +118,41 @@ class SeasonNavigationTest {
         assertEquals(1, p.number)
     }
 
+    @Test fun retryAfterPreviousSeasonLoadFailsResolvesItsRealLastEpisode() = runTest {
+        val catalog = catalog(firstCount = 105)
+        val first = catalog.series.remove("11")!!
+        val video = FakeVideo()
+        val p = testModel(backgroundScope, catalog, video).player
+        p.play("22", 1)
+        runCurrent()
+        p.swipe(-1)
+        runCurrent()
+        assertTrue(p.state is PlayerState.Failed)
+
+        catalog.series["11"] = first
+        p.retry()
+        runCurrent()
+        assertEquals("11e116", video.loaded?.episodeId)
+        assertEquals(0.0, video.position, 0.0)
+    }
+
+    @Test fun missingMiddleEpisodeDoesNotOfferOrPreloadTheNextSeason() = runTest {
+        val catalog = catalog()
+        catalog.episodes["11"] = episodes("11", 116).filterNot { it.number == 57 }
+        val video = FakeVideo()
+        val m = testModel(backgroundScope, catalog, video)
+        m.player.play("11", 56)
+        runCurrent()
+        video.reports(TimeControl.PLAYING)
+        m.player.ended()
+        runCurrent()
+        assertFalse(m.player.hasNext)
+        assertFalse("getSeries:22" in catalog.calls)
+        val resume = m.resumePoint(m.seriesPage("11"))
+        assertEquals("11", resume.seriesID)
+        assertEquals(56, resume.number)
+    }
+
     @Test fun aLaterSelectionSupersedesAnUnfinishedCrossSeasonLoad() = runTest {
         val video = FakeVideo()
         val p = testModel(backgroundScope, catalog(), video).player
