@@ -41,13 +41,18 @@ class SeriesPage internal constructor(val id: String) {
         return episodes.firstOrNull { it.number == n }
     }
 
-    /** The season after this one, once it has episodes. */
-    fun nextSeason(): Season? {
+    private fun adjacentSeason(offset: Int): Season? {
         val list = seasons ?: return null
         val i = list.indexOfFirst { it.seriesId == id }
-        if (i < 0 || i + 1 >= list.size || list[i + 1].episodeCount <= 0) return null
-        return list[i + 1]
+        if (i < 0) return null
+        return list.getOrNull(i + offset)?.takeIf { it.seriesId.isNotBlank() && it.seriesId != id }
     }
+
+    fun nextSeason(): Season? = adjacentSeason(1)?.takeIf { it.episodeCount > 0 }
+
+    internal fun previousSeason(): Season? = adjacentSeason(-1)
+
+    internal fun lastEpisode(): Episode? = episodes.maxByOrNull { it.number }
 
     /** The labels of the hundreds of episodes, for a long series. */
     val parts: List<String>

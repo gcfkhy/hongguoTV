@@ -67,10 +67,10 @@ data class Session(
                 rankBoard = o.optString("rank_board"),
                 newDate = o.optString("new_date"),
                 day = o.optString("day"),
-                speed = if (speed in 0.25f..4f) speed else 1f,
+                speed = if (speed in Player.speedRange) speed else 1f,
                 quality = o.optInt("quality", 0).takeIf { it > 0 },
                 danmaku = o.optBoolean("danmaku", true),
-                danmakuSpeed = o.optDouble("danmaku_speed", 1.0).toFloat().takeIf { it in Player.speeds } ?: 1f,
+                danmakuSpeed = o.optDouble("danmaku_speed", 1.0).toFloat().takeIf { it in Player.danmakuSpeeds } ?: 1f,
                 player = o.optJSONObject("player")?.let(SessionPlayer::fromJson),
             )
         }

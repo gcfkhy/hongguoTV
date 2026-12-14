@@ -40,7 +40,6 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.activity.ComponentActivity
@@ -61,11 +60,9 @@ class OfficialLoginActivity : ComponentActivity() {
     private lateinit var status: TextView
     private lateinit var complete: Button
     private lateinit var openLogin: Button
-    private lateinit var layoutSwitch: Button
-    private var phoneLayout = false
-    private var phoneEntry = false
+    private var phoneStyle = false
     private var rememberLogin = false
-    private var cover: TextView? = null
+    private lateinit var cover: TextView
     private var pageFailed = false
     private var pagePrepared = false
     private lateinit var progress: ProgressBar
@@ -81,11 +78,10 @@ class OfficialLoginActivity : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(null)
-        phoneLayout = resources.configuration.smallestScreenWidthDp < 600
-        phoneEntry = intent.getBooleanExtra(PHONE_ENTRY, false)
+        phoneStyle = resources.configuration.smallestScreenWidthDp < 600
         rememberLogin = intent.getBooleanExtra(REMEMBER, false)
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        if (phoneEntry) {
+        if (phoneStyle) {
             WindowCompat.getInsetsController(window, window.decorView).apply {
                 isAppearanceLightStatusBars = false
                 isAppearanceLightNavigationBars = false
@@ -109,7 +105,7 @@ class OfficialLoginActivity : ComponentActivity() {
         }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(if (phoneEntry) PHONE_SURFACE else Color.rgb(252, 248, 244))
+            setBackgroundColor(if (phoneStyle) PHONE_SURFACE else Color.rgb(252, 248, 244))
         }
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -123,9 +119,9 @@ class OfficialLoginActivity : ComponentActivity() {
             setOnClickListener { closeLogin(null) }
         })
         bar.addView(TextView(this).apply {
-            text = if (phoneEntry) "红果短信登录\nhongguoduanju.com" else "红果官方验证\nhongguoduanju.com"
+            text = "红果官方登录\nhongguoduanju.com"
             textSize = 13f
-            setTextColor(if (phoneEntry) Color.WHITE else Color.rgb(41, 36, 33))
+            setTextColor(if (phoneStyle) Color.WHITE else Color.rgb(41, 36, 33))
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             gravity = android.view.Gravity.CENTER
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -139,31 +135,20 @@ class OfficialLoginActivity : ComponentActivity() {
         bar.addView(complete)
         root.addView(bar)
         status = TextView(this).apply {
-            text = if (phoneEntry) "第三方客户端，请仅登录本人账号。" else "正在载入红果官方登录表单…"
+            text = "第三方客户端，请仅登录本人账号。"
             textSize = 13f
-            setTextColor(if (phoneEntry) Color.LTGRAY else Color.rgb(107, 98, 92))
+            setTextColor(if (phoneStyle) Color.LTGRAY else Color.rgb(107, 98, 92))
             setPadding(dp(12), dp(2), dp(12), dp(6))
         }
         root.addView(status)
         openLogin = Button(this).apply {
-            text = "重新打开登录框"
+            text = "重开表单"
             contentDescription = "打开官网的手机号或扫码登录窗口"
             isEnabled = false
             styleLoginButton(this)
             setOnClickListener {
                 waitingForLoginUi = true
                 openOfficialLoginDialog(++dialogGeneration, 0)
-            }
-        }
-        layoutSwitch = Button(this).apply {
-            styleLoginButton(this)
-            text = if (phoneLayout) "完整网页" else "手机排版"
-            isEnabled = false
-            setOnClickListener {
-                val view = browser ?: return@setOnClickListener
-                phoneLayout = !phoneLayout
-                text = if (phoneLayout) "完整网页" else "手机排版"
-                applyLayout(view)
             }
         }
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
@@ -179,57 +164,31 @@ class OfficialLoginActivity : ComponentActivity() {
         browser = view
         val panel = FrameLayout(this)
         panel.addView(view)
-        if (phoneEntry) {
-            cover = TextView(this).apply {
-                text = "正在打开红果短信登录…"
-                gravity = android.view.Gravity.CENTER
-                textSize = 16f
-                setTextColor(Color.WHITE)
-                setBackgroundColor(PHONE_SURFACE)
-                isClickable = true
-                setOnClickListener { if (pageFailed) loadOfficialPage(view) }
-                panel.addView(this)
-            }
+        cover = TextView(this).apply {
+            text = "正在打开红果官方登录…"
+            gravity = android.view.Gravity.CENTER
+            textSize = 16f
+            setTextColor(if (phoneStyle) Color.WHITE else Color.rgb(41, 36, 33))
+            setBackgroundColor(if (phoneStyle) PHONE_SURFACE else Color.rgb(252, 248, 244))
+            isClickable = true
+            setOnClickListener { if (pageFailed) loadOfficialPage(view) }
+            panel.addView(this)
         }
         root.addView(panel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         val options = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(4), dp(8), dp(4))
-            if (phoneEntry) {
-                addView(CheckBox(this@OfficialLoginActivity).apply {
-                    text = "加密保存登录"
-                    textSize = 13f
-                    contentDescription = "在此设备加密保存登录状态"
-                    setTextColor(Color.WHITE)
-                    buttonTintList = ColorStateList.valueOf(Color.LTGRAY)
-                    isChecked = rememberLogin
-                    setOnCheckedChangeListener { _, checked -> rememberLogin = checked }
-                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                addView(Button(this@OfficialLoginActivity).apply {
-                    text = "显示设置"
-                    styleLoginButton(this)
-                    setOnClickListener { anchor ->
-                        PopupMenu(context, anchor).apply {
-                            listOf(layoutSwitch, openLogin).forEach { action ->
-                                menu.add(action.text).apply {
-                                    isEnabled = action.isEnabled
-                                    setOnMenuItemClickListener { action.performClick() }
-                                }
-                            }
-                            show()
-                        }
-                    }
-                })
-                addView(Button(this@OfficialLoginActivity).apply {
-                    text = "其他方式"
-                    styleLoginButton(this)
-                    setOnClickListener { closeLogin(null, otherMethods = true) }
-                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)).apply { marginStart = dp(8) })
-            } else {
-                addView(openLogin, LinearLayout.LayoutParams(0, dp(48), 1f))
-                addView(layoutSwitch, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(8) })
-            }
+            addView(CheckBox(this@OfficialLoginActivity).apply {
+                text = "加密保存登录"
+                textSize = 13f
+                contentDescription = "在此设备加密保存登录状态"
+                setTextColor(if (phoneStyle) Color.WHITE else Color.rgb(41, 36, 33))
+                buttonTintList = ColorStateList.valueOf(if (phoneStyle) Color.LTGRAY else Color.rgb(107, 98, 92))
+                isChecked = rememberLogin
+                setOnCheckedChangeListener { _, checked -> rememberLogin = checked }
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(openLogin)
         }
         root.addView(options)
         ViewCompat.setOnApplyWindowInsetsListener(root) { container, insets ->
@@ -239,7 +198,7 @@ class OfficialLoginActivity : ComponentActivity() {
             container.setPadding(padding.left, padding.top, padding.right, padding.bottom)
             val typing = insets.isVisible(WindowInsetsCompat.Type.ime())
             options.visibility = if (typing) View.GONE else View.VISIBLE
-            if (phoneEntry) status.visibility = if (typing && !pageFailed) View.GONE else View.VISIBLE
+            status.visibility = if (typing && !pageFailed) View.GONE else View.VISIBLE
             insets
         }
         setContentView(root)
@@ -262,7 +221,7 @@ class OfficialLoginActivity : ComponentActivity() {
             safeBrowsingEnabled = true
             userAgentString = com.hongguo.account.protocol.WebLogin.USER_AGENT
             useWideViewPort = true
-            loadWithOverviewMode = !phoneLayout
+            loadWithOverviewMode = true
             setSupportZoom(true)
             builtInZoomControls = true
             displayZoomControls = false
@@ -303,12 +262,11 @@ class OfficialLoginActivity : ComponentActivity() {
                 pagePrepared = false
                 pageFailed = false
                 openLogin.isEnabled = false
-                layoutSwitch.isEnabled = false
                 complete.isEnabled = false
             }
 
             override fun onPageCommitVisible(view: WebView?, url: String?) {
-                if (phoneEntry) preparePage(view, url)
+                preparePage(view, url)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -355,8 +313,8 @@ class OfficialLoginActivity : ComponentActivity() {
         pageFailed = false
         pagePrepared = false
         waitingForLoginUi = true
-        cover?.apply {
-            text = "正在打开红果短信登录…"
+        cover.apply {
+            text = "正在打开红果官方登录…"
             visibility = View.VISIBLE
             showStatus("第三方客户端，请仅登录本人账号。")
             // Never leave a slow or changed website hidden behind a loading screen.
@@ -367,10 +325,10 @@ class OfficialLoginActivity : ComponentActivity() {
     }
 
     private val revealPage = Runnable {
-        if (!closing && !pageFailed && cover?.visibility == View.VISIBLE) {
-            cover?.visibility = View.GONE
+        if (!closing && !pageFailed && cover.visibility == View.VISIBLE) {
+            cover.visibility = View.GONE
             complete.isEnabled = pagePrepared
-            showStatus("网页加载较慢，可稍候或选择「其他方式」。")
+            showStatus("网页加载较慢，请稍候或返回重试。")
         }
     }
 
@@ -379,14 +337,13 @@ class OfficialLoginActivity : ComponentActivity() {
         pageFailed = true
         dialogGeneration++
         openLogin.isEnabled = false
-        layoutSwitch.isEnabled = false
         complete.isEnabled = false
         mainHandler.removeCallbacks(revealPage)
-        cover?.apply {
+        cover.apply {
             text = "红果登录页未能加载\n\n点此重试"
             visibility = View.VISIBLE
         }
-        showStatus(if (phoneEntry) "请检查网络，或选择「其他方式」。" else "官网暂时无法打开，请返回后重试。")
+        showStatus("请检查网络，点下方页面重试。")
     }
 
     private fun preparePage(view: WebView?, url: String?) {
@@ -394,12 +351,11 @@ class OfficialLoginActivity : ComponentActivity() {
             url == null || !isOfficialNavigation(Uri.parse(url)) || view.url != url) return
         pagePrepared = true
         applyLayout(view)
-        complete.isEnabled = cover?.visibility != View.VISIBLE
+        complete.isEnabled = cover.visibility != View.VISIBLE
         openLogin.isEnabled = true
-        layoutSwitch.isEnabled = true
         if (waitingForLoginUi) {
             val page = ++dialogGeneration
-            mainHandler.postDelayed({ openOfficialLoginDialog(page, 0) }, if (phoneEntry) 100L else 350L)
+            mainHandler.postDelayed({ openOfficialLoginDialog(page, 0) }, 100L)
         }
     }
 
@@ -411,8 +367,8 @@ class OfficialLoginActivity : ComponentActivity() {
 
     private fun applyLayout(view: WebView) {
         if (closing || !storageReady || view.url?.let { isOfficialNavigation(Uri.parse(it)) } != true) return
-        view.settings.loadWithOverviewMode = !phoneLayout
-        view.evaluateJavascript(if (phoneLayout) LoginScripts.phoneViewport else LoginScripts.desktopViewport, null)
+        // Keep the login dialog and site-owned verification layers in the same viewport.
+        view.evaluateJavascript(LoginScripts.desktopViewport, null)
     }
 
     private fun finishWithOfficialSession() {
@@ -440,31 +396,28 @@ class OfficialLoginActivity : ComponentActivity() {
             browser === view && view.url?.let { isOfficialNavigation(Uri.parse(it)) } == true
         if (!ready()) return
         openLogin.isEnabled = false
-        if (!phoneEntry) showStatus("正在打开红果官方登录表单…")
+        if (cover.visibility != View.VISIBLE) showStatus("正在打开红果官方登录表单…")
         view.evaluateJavascript(LoginScripts.openDialog, null)
         mainHandler.postDelayed({
             if (!ready()) return@postDelayed
             view.evaluateJavascript(LoginScripts.dialogVisible) { visible ->
                 if (ready()) {
-                    if (visible != "true" && attempt < (if (phoneEntry) 3 else 1)) {
-                        val delay = if (phoneEntry) 350L * (attempt + 1) else 1800L
+                    if (visible != "true" && attempt < 3) {
+                        val delay = 350L * (attempt + 1)
                         mainHandler.postDelayed({ openOfficialLoginDialog(page, attempt + 1) }, delay)
                     } else {
                         mainHandler.removeCallbacks(revealPage)
-                        cover?.visibility = View.GONE
+                        cover.visibility = View.GONE
                         openLogin.isEnabled = true
                         complete.isEnabled = true
                         waitingForLoginUi = false
-                        showStatus(when {
-                            visible == "true" && phoneEntry -> "请在下方登录本人账号，成功后点「完成登录」。"
-                            visible == "true" -> "登录后点「完成登录」。验证框显示不全时可切换排版。"
-                            phoneEntry -> "如未显示登录框，可在「显示设置」中重新打开。"
-                            else -> "未显示登录框时，请点「重新打开登录框」或切换排版。"
-                        })
+                        showStatus(if (visible == "true")
+                            "可双指缩放网页，登录成功后点「完成登录」。"
+                        else "未显示登录框时，请点下方「重开表单」。")
                     }
                 }
             }
-        }, if (phoneEntry) 400L else 800L)
+        }, 400L)
     }
 
     private fun showStatus(message: String) {
@@ -478,12 +431,11 @@ class OfficialLoginActivity : ComponentActivity() {
         }
     }
 
-    private fun closeLogin(cookie: String?, otherMethods: Boolean = false) {
+    private fun closeLogin(cookie: String?) {
         if (closing) return
         closing = true
         complete.isEnabled = false
         openLogin.isEnabled = false
-        layoutSwitch.isEnabled = false
         browser?.stopLoading()
         browser?.settings?.javaScriptEnabled = false
         val manager = CookieManager.getInstance()
@@ -503,8 +455,6 @@ class OfficialLoginActivity : ComponentActivity() {
                 // Only an opaque, live Binder handle enters ActivityResult/SavedState, never a cookie.
                 val result = handoffIntent(transfer).putExtra(REMEMBER, rememberLogin)
                 setResult(RESULT_OK, result)
-            } else if (otherMethods) {
-                setResult(OTHER_METHODS, Intent().putExtra(REMEMBER, rememberLogin))
             }
             finish()
         }
@@ -568,16 +518,16 @@ class OfficialLoginActivity : ComponentActivity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun styleLoginButton(button: Button, prominent: Boolean = false) {
-        val accent = if (phoneEntry) Color.rgb(211, 18, 63) else Color.rgb(201, 68, 38)
-        val muted = if (phoneEntry) Color.LTGRAY else Color.rgb(107, 98, 92)
-        val background = if (phoneEntry) Color.rgb(47, 49, 49) else Color.rgb(245, 237, 229)
+        val accent = if (phoneStyle) Color.rgb(211, 18, 63) else Color.rgb(201, 68, 38)
+        val muted = if (phoneStyle) Color.LTGRAY else Color.rgb(107, 98, 92)
+        val background = if (phoneStyle) Color.rgb(47, 49, 49) else Color.rgb(245, 237, 229)
         button.isAllCaps = false
         button.textSize = 14f
         button.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
         button.minHeight = dp(48)
         button.minWidth = 0
         button.minimumWidth = 0
-        val horizontal = dp(if (phoneEntry) 10 else 12)
+        val horizontal = dp(if (phoneStyle) 10 else 12)
         button.setPadding(horizontal, dp(4), horizontal, dp(4))
         button.background = GradientDrawable().apply {
             cornerRadius = dp(16).toFloat()
@@ -585,13 +535,11 @@ class OfficialLoginActivity : ComponentActivity() {
         }
         val states = arrayOf(intArrayOf(android.R.attr.state_enabled), intArrayOf())
         button.backgroundTintList = ColorStateList(states, intArrayOf(if (prominent) accent else background, background))
-        button.setTextColor(ColorStateList(states, intArrayOf(if (prominent || phoneEntry) Color.WHITE else accent, muted)))
+        button.setTextColor(ColorStateList(states, intArrayOf(if (prominent || phoneStyle) Color.WHITE else accent, muted)))
     }
 
     companion object {
         const val WEBVIEW_UNAVAILABLE = RESULT_FIRST_USER
-        internal const val OTHER_METHODS = RESULT_FIRST_USER + 1
-        internal const val PHONE_ENTRY = "com.hongguo.android.PHONE_ENTRY"
         internal const val REMEMBER = "com.hongguo.android.REMEMBER"
         private const val PHONE_SURFACE = 0xff222424.toInt()
         private const val RESULT_SESSION = "com.hongguo.android.OFFICIAL_LOGIN_SESSION"

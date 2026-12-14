@@ -408,8 +408,21 @@ class AppModel(
     /** The episode after episode n: the next of the season, else the first of the next season. */
     fun following(sp: SeriesPage, n: Int): Pair<String, Int>? {
         sp.episode(n + 1)?.let { next -> return if (next.playable) sp.id to next.number else null }
+        if (sp.lastEpisode()?.number != n) return null
         sp.nextSeason()?.let { ns -> return ns.seriesId to 1 }
         return null
+    }
+
+    /** Only episode one can cross back. A gap within a season is not a season boundary. */
+    internal fun preceding(sp: SeriesPage, n: Int): Pair<String, Int>? {
+        if (n > 1) return sp.episode(n - 1)?.let { sp.id to it.number }
+        if (n != 1) return null
+        val previous = sp.previousSeason() ?: return null
+        val page = series[previous.seriesId]
+        val last = if (page?.series != null) {
+            page.lastEpisode()?.takeIf { it.playable }?.number ?: return null
+        } else previous.episodeCount
+        return if (last > 0) previous.seriesId to last else null
     }
 
     /** Where to go on from, and what the button says. */

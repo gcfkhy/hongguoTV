@@ -312,6 +312,7 @@ fun PlayerScreen(inPip: Boolean) {
     )
     if (!inPip) ChromeTimer(hud, busy = showEpisodes || searching)
     PlayerTheme {
+        if (!inPip) PlayerDialogs(hud)
         LaunchedEffect(searching) { if (!searching) runCatching { keys.requestFocus() } }
         // Upright, both bars come and go with the controls, on its side only the status bar: laid out as if they showed, nothing moves.
         CompositionLocalProvider(LocalSteadyBars provides !landscape) {
@@ -610,6 +611,7 @@ private class Rotation(private val activity: Activity) {
  * the last one did.
  */
 private class PlayerHud {
+    var dialog by mutableStateOf<PlaybackDialog?>(null)
     /**
      * Whether the controls over the video show: they fade a while after the
      * last touch as the video plays, and a tap brings them back. With the
@@ -723,19 +725,94 @@ private fun VideoArea(
             Spacer(Modifier.weight(1f))
             Chrome(hud, alpha, gone) { ProgressBar(hud, openEpisodes) }
         }
+        if (!isTv()) {
+            QuickActions(hud, Modifier.align(Alignment.CenterEnd)
+                .windowInsetsPadding(navigationBars().union(WindowInsets.displayCutout).only(WindowInsetsSides.End))
+                .padding(end = 10.dp))
+        }
         if (touchLock) {
             TouchLock(
                 hud,
-                Modifier.align(Alignment.CenterEnd)
-                    .windowInsetsPadding(navigationBars().union(WindowInsets.displayCutout).only(WindowInsetsSides.End))
-                    .padding(end = 12.dp),
+                Modifier.align(Alignment.CenterStart)
+                    .windowInsetsPadding(navigationBars().union(WindowInsets.displayCutout).only(WindowInsetsSides.Start))
+                    .padding(start = 12.dp),
             )
         }
     }
 }
 
+private enum class PlaybackDialog { COMMENTS, DOWNLOAD, SPEED }
+
+/** Keep the operation tied to the current episode, independent of the fading controls. */
+@Composable
+private fun PlayerDialogs(hud: PlayerHud) {
+    val player = LocalModel.current.player
+    val dialog = hud.dialog ?: return
+    HoldsChrome(hud, true)
+    fun close() {
+        hud.dialog = null
+        hud.poke()
+    }
+    if (dialog == PlaybackDialog.SPEED) {
+        CustomSpeedDialog(player, ::close)
+        return
+    }
+    val detail = remember { player.page }
+    val episode = remember { detail?.episode(player.number) }
+    if (detail == null || episode == null || player.seriesID != detail.id || player.number != episode.number) {
+        LaunchedEffect(Unit) { close() }
+        return
+    }
+    val resume = remember { player.playing }
+    LaunchedEffect(player.state) {
+        if (resume && player.video.hasItem && player.video.wantsToPlay) player.video.pause()
+    }
+    fun dismiss() {
+        close()
+        if (resume && player.isPresented && !player.away && player.video.hasItem &&
+            player.seriesID == detail.id && player.number == episode.number) player.video.play()
+    }
+    if (dialog == PlaybackDialog.DOWNLOAD) {
+        DownloadPanel(if (player.offline) null else detail, episode.number, ::dismiss)
+    } else {
+        CommentPanel(detail.id, episode.id, episode.number, detail.series?.title.orEmpty(), ::dismiss)
+    }
+}
+
+@Composable
+private fun QuickActions(hud: PlayerHud, modifier: Modifier) {
+    val model = LocalModel.current
+    val player = model.player
+    val page = player.page ?: return
+    val series = page.series ?: return
+    val saved = model.favorites.has(page.id)
+    val compact = LocalConfiguration.current.screenHeightDp < 340
+    AnimatedVisibility(hud.controls, modifier, enter = fadeIn(tween(180)), exit = fadeOut(tween(150))) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            @Composable fun Action(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector,
+                                   description: String, highlight: Boolean = false, onClick: () -> Unit) {
+                Column(Modifier.clip(CircleShape).clickable(enabled = hud.controls) { hud.poke(); onClick() }
+                    .width(54.dp).padding(vertical = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(icon, description, tint = if (highlight) Color(0xFFFFCA40) else Color.White,
+                        modifier = Modifier.size(44.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.4f)).padding(8.dp))
+                    if (!compact) Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.labelMedium.merge(shadowed), maxLines = 1)
+                }
+            }
+            if (page.episode(player.number) != null) {
+                Action("评论", Icons.Filled.ChatBubbleOutline, "本集评论") { hud.dialog = PlaybackDialog.COMMENTS }
+            }
+            Action(if (saved) "已收藏" else "收藏", if (saved) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                favLabel(saved) + "这部剧", saved) {
+                val added = model.favorites.toggle(Fav.of(Card.of(series)))
+                hud.say(if (added) "已收藏" else "已取消收藏")
+            }
+        }
+    }
+}
+
 /**
- * TouchLock is the button halfway down the right of the video that locks
+ * TouchLock is the button halfway down the left of the video that locks
  * out touches, so that a hand on the screen neither pauses the video nor
  * moves it on; and, locked, the one way back, which a tap on the video
  * brings. It comes and goes with the controls.
@@ -951,7 +1028,7 @@ private suspend fun AwaitPointerEventScope.hold(down: PointerInputChange, player
         hud.holding = false
         hud.swiped = false
         if (was == DoubleSpeed.HELD && player.doubleSpeed == DoubleSpeed.LOCKED) {
-            hud.say("已锁定 2 倍速，长按上滑可取消")
+            hud.say("已锁定 ${rateText(player.speed)} 倍速，长按上滑可取消")
         } else if (was == DoubleSpeed.LOCKED && player.doubleSpeed == DoubleSpeed.OFF) {
             hud.say("已" + restoring(player.baseRate))
         }
@@ -1340,19 +1417,17 @@ private fun SpeedMenu(hud: PlayerHud, modifier: Modifier = Modifier) {
             Text(if (player.speed == 1f) "倍速" else "${rateText(player.speed)}x", color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            SpeedItems(player) { open = false }
+            SpeedItems(hud) { open = false }
         }
     }
 }
 
 @Composable
-private fun SpeedItems(player: Player, done: () -> Unit) {
-    for (s in Player.speeds.reversed()) {
-        Choice(if (s == 1f) "1x 正常" else "${rateText(s)}x", player.speed == s) {
-            player.chooseSpeed(s)
-            done()
-        }
-    }
+private fun SpeedItems(hud: PlayerHud, done: () -> Unit) {
+    SpeedOptions(LocalModel.current.player, custom = {
+        done()
+        hud.dialog = PlaybackDialog.SPEED
+    }, done = done)
 }
 
 @Composable
@@ -1378,27 +1453,13 @@ private fun MoreMenu(hud: PlayerHud, search: (() -> Unit)?) {
     val player = model.player
     var open by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf(More.MAIN) }
-    var popup by remember { mutableIntStateOf(0) }
-    var resume by remember { mutableStateOf(false) }
     val detail = player.page
     val current = detail?.episode(player.number)
-    fun showPanel(which: Int) {
+    fun showPanel(which: PlaybackDialog) {
         open = false
-        resume = player.playing && player.video.hasItem
-        if (resume) player.video.pause()
-        popup = which
+        hud.dialog = which
     }
-    fun dismissPanel() {
-        popup = 0
-        if (resume && player.isPresented && !player.away) player.video.play()
-        resume = false
-        hud.poke()
-    }
-    HoldsChrome(hud, open || popup != 0)
-    if (detail != null && current != null) {
-        if (popup == 1) DownloadPanel(if (player.offline) null else detail, player.number) { dismissPanel() }
-        if (popup == 2) CommentPanel(detail.id, current.id, current.number, detail.series?.title.orEmpty()) { dismissPanel() }
-    }
+    HoldsChrome(hud, open)
     Box {
         IconButton(onClick = {
             page = More.MAIN
@@ -1425,14 +1486,14 @@ private fun MoreMenu(hud: PlayerHud, search: (() -> Unit)?) {
                     Entry("定时关闭", Icons.Filled.Bedtime, sleepLine(player)) { page = More.SLEEP }
                     if (!player.offline) DanmakuSwitch(player)
                     if (current != null) {
-                        Entry(if (player.offline) "离线下载" else "下载本集", Icons.Filled.Download, "") { showPanel(1) }
+                        Entry(if (player.offline) "离线下载" else "下载本集", Icons.Filled.Download, "") { showPanel(PlaybackDialog.DOWNLOAD) }
                         if (player.offline) {
                             DropdownMenuItem(text = { Text("切回在线播放") }, onClick = {
                                 open = false
                                 player.playOnline()
                             })
                         }
-                        Entry("本集评论", Icons.Filled.ChatBubbleOutline, "") { showPanel(2) }
+                        Entry("本集评论", Icons.Filled.ChatBubbleOutline, "") { showPanel(PlaybackDialog.COMMENTS) }
                     }
                     if (player.browsing) {
                         DropdownMenuItem(
@@ -1466,7 +1527,7 @@ private fun MoreMenu(hud: PlayerHud, search: (() -> Unit)?) {
                 }
                 More.SPEED -> {
                     Heading("倍速") { page = More.MAIN }
-                    SpeedItems(player) { open = false }
+                    SpeedItems(hud) { open = false }
                 }
                 More.QUALITY -> {
                     Heading("清晰度") { page = More.MAIN }
@@ -1625,8 +1686,9 @@ private fun SpeedHint(hud: PlayerHud) {
         AnimatedVisibility(hud.holding, enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
             val locked = player.doubleSpeed == DoubleSpeed.LOCKED
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Pill(if (locked) "已锁定 2 倍速" else "2 倍速播放中", if (locked) Icons.Filled.Lock else Icons.Filled.FastForward)
-                SwipeHint(locked, hud.swiped, player.baseRate)
+                val rate = rateText(player.holdRate)
+                Pill(if (locked) "已锁定 $rate 倍速" else "$rate 倍速播放中", if (locked) Icons.Filled.Lock else Icons.Filled.FastForward)
+                SwipeHint(locked, hud.swiped, player.baseRate, rate)
             }
         }
         val level = hud.level
@@ -1694,11 +1756,11 @@ private fun Pill(text: String, icon: androidx.compose.ui.graphics.vector.ImageVe
 
 /** Which way to swipe, or, once swiped far enough, what letting go does. */
 @Composable
-private fun SwipeHint(locked: Boolean, swiped: Boolean, base: Float) {
+private fun SwipeHint(locked: Boolean, swiped: Boolean, base: Float, rate: String) {
     val (icon, text) = when {
-        !locked && !swiped -> Icons.Filled.KeyboardArrowDown to "下滑锁定 2 倍速"
-        !locked -> Icons.Filled.Lock to "松手锁定 2 倍速"
-        !swiped -> Icons.Filled.KeyboardArrowUp to "上滑取消 2 倍速"
+        !locked && !swiped -> Icons.Filled.KeyboardArrowDown to "下滑锁定 $rate 倍速"
+        !locked -> Icons.Filled.Lock to "松手锁定 $rate 倍速"
+        !swiped -> Icons.Filled.KeyboardArrowUp to "上滑取消 $rate 倍速"
         else -> Icons.AutoMirrored.Filled.Undo to "松手" + restoring(base)
     }
     val bounce by rememberInfiniteTransition(label = "bounce").animateFloat(
@@ -1766,7 +1828,7 @@ private fun DanmakuMenu(hud: PlayerHud, player: Player) {
         DropdownMenu(expanded = open, onDismissRequest = { open = false }, modifier = Modifier.width(224.dp)) {
             DanmakuSwitch(player)
             Column(Modifier.padding(horizontal = 16.dp)) {
-                val speeds = Player.speeds
+                val speeds = Player.danmakuSpeeds
                 val rate = "${rateText(player.danmakuSpeed)} 倍"
                 Text("滚动速度　$rate", style = MaterialTheme.typography.bodyMedium)
                 Slider(

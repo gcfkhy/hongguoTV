@@ -27,11 +27,7 @@ internal fun CommentPanel(series: String, episode: String, number: Int, title: S
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("使用红果账号查看和发表评论", style = MaterialTheme.typography.titleMedium)
                 Note("评论将公开显示在本集下方。", Modifier.padding(10.dp))
-                val label = when {
-                    account.saved || account.needsProfile -> "验证已保存的登录"
-                    initialAccountEntry(account) == AccountEntry.PHONE -> "红果官方短信登录"
-                    else -> "登录红果账号"
-                }
+                val label = if (account.entry == AccountEntry.VERIFY) "验证已保存的登录" else "红果官方登录"
                 Button(onClick = { login = true }) { Text(label) }
             }
         } else key(owner, series, episode) {

@@ -165,6 +165,7 @@ fun LocalSeriesActions(series: Series, wide: Boolean) {
     val lib = LocalModel.current.library
     val liked = lib.likes.has(series.id)
     val following = lib.following.has(series.id)
+    val released = series.episodeCount > 0 && lib.following.list.any { it.seriesID == series.id && it.reserved }
     val ctx = LocalContext.current
     val f = Fav.of(Card.of(series))
     val detail = LocalModel.current.seriesEntry(series.id)
@@ -184,7 +185,12 @@ fun LocalSeriesActions(series: Series, wide: Boolean) {
             TextButton(onClick = { lib.toggleFollow(f) }) {
                 Icon(if (following) Icons.Filled.NotificationsActive else Icons.Outlined.NotificationsNone, null, Modifier.size(20.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(if (series.episodeCount == 0) { if (following) "已预约" else "预约" } else if (following) "已追更" else "追更")
+                Text(when {
+                    series.episodeCount == 0 -> if (following) "已预约" else "预约"
+                    released -> "转为追更"
+                    following -> "已追更"
+                    else -> "追更"
+                })
             }
         }
         if (detail.episodes.isNotEmpty() && !detail.isBook) item {

@@ -20,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
@@ -56,6 +57,9 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (model == null) return
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) { model.account.foregroundSync() }
+        }
         // The launch's first window reopens the player where the viewer
         // left it, unless a link says where to go.
         val link = if (savedInstanceState == null) incoming(intent) else null

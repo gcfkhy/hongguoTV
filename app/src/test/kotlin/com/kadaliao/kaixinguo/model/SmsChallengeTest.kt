@@ -2,10 +2,6 @@
 package com.kadaliao.kaixinguo.model
 
 import com.hongguo.account.protocol.*
-import com.kadaliao.kaixinguo.ui.SmsStep
-import com.kadaliao.kaixinguo.ui.canSubmitSms
-import com.kadaliao.kaixinguo.ui.loginFailureStep
-import com.kadaliao.kaixinguo.ui.verificationMessage
 import okhttp3.*
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONObject
@@ -39,8 +35,7 @@ class SmsChallengeTest {
         val client = mock("info/v2", 1105, true)
         val failure = assertThrows(PhoneLogin.Failure::class.java) { client.send("+1 2025550123") }
         assertTrue(failure.beforeSms)
-        assertEquals(SmsStep.WEBSITE, loginFailureStep(failure, SmsStep.SENDING))
-        assertTrue(verificationMessage(failure, SmsStep.SENDING).contains("尚未请求短信"))
+        assertTrue(failure.needsWebsite)
         assertEquals(listOf("/passport/account/info/v2/"), paths)
     }
 
@@ -63,49 +58,54 @@ class SmsChallengeTest {
     @Test fun sliderOnSendDoesNotMarkCodeSentOrRepeatRequest() {
         val client = mock("send_code", 1105, true)
         val failure = assertThrows(PhoneLogin.Failure::class.java) { client.send("+1 2025550123") }
-        assertEquals(SmsStep.WEBSITE, loginFailureStep(failure, SmsStep.SENDING))
+        assertTrue(failure.needsWebsite)
         assertFalse(failure.message!!.contains("test-data-not-for-display"))
         assertFalse(failure.canRetryCode)
         assertFalse(failure.beforeSms)
-        assertTrue(verificationMessage(failure, SmsStep.SENDING).contains("尚未确认短信已发送"))
         assertThrows(IllegalStateException::class.java) { client.verify("123456") }
         assertEquals(1, paths.count { it.endsWith("/send_code/") })
         assertFalse(paths.any { it.endsWith("/sms_login/") })
     }
 
-    @Test fun bare1105AlsoOpensOfficialFlow() {
+    @Test fun bare1105AlsoRequiresOfficialVerification() {
         val failure = assertThrows(PhoneLogin.Failure::class.java) { mock("send_code", 1105).send("+1 2025550123") }
-        assertEquals(SmsStep.WEBSITE, loginFailureStep(failure, SmsStep.SENDING))
+        assertTrue(failure.needsWebsite)
     }
 
     @Test fun explicitChallengeDoesNotDependOnErrorNumber() {
         val failure = assertThrows(PhoneLogin.Failure::class.java) { mock("send_code", 1001, true).send("+1 2025550123") }
-        assertEquals(SmsStep.WEBSITE, loginFailureStep(failure, SmsStep.SENDING))
+        assertTrue(failure.needsWebsite)
     }
 
     @Test fun websiteVerificationAlsoHandlesSliderAfterCodeEntry() {
         val client = mock("sms_login", 1105)
         client.send("+1 2025550123")
         val error = assertThrows(PhoneLogin.Failure::class.java) { client.verify("123456") }
-        assertEquals(SmsStep.WEBSITE, loginFailureStep(error, SmsStep.CODE))
+        assertTrue(error.needsWebsite)
         assertEquals(1, paths.count { it.endsWith("/sms_login/") })
-        assertEquals(SmsStep.WEBSITE, loginFailureStep(AccountProtocolException("fixture", 1105), SmsStep.CODE))
     }
 
     @Test fun wrongCodeAllowsCorrectionButExpiredCodeRequiresResend() {
-        for ((err, state) in listOf(1102 to SmsStep.CODE, 1104 to SmsStep.REQUEST, 1106 to SmsStep.REQUEST)) {
+        for (err in listOf(1102, 1104, 1106)) {
             val client = mock("sms_login",err)
             client.send("+1 2025550123")
             val failure = assertThrows(PhoneLogin.Failure::class.java) { client.verify("123456") }
-            assertEquals(state, loginFailureStep(failure, SmsStep.CODE))
+            assertEquals(err == 1102, failure.canRetryCode)
         }
     }
 
     @Test fun directConfirmationRequiresCodeSentAndValidDigits() {
-        assertFalse(canSubmitSms(SmsStep.REQUEST,"123456"))
-        assertFalse(canSubmitSms(SmsStep.SENDING,"123456"))
-        assertFalse(canSubmitSms(SmsStep.WEBSITE,"123456"))
-        listOf("","123","123456789","12**56").forEach { assertFalse(canSubmitSms(SmsStep.CODE,it)) }
-        listOf("1234","123456","12345678").forEach { assertTrue(canSubmitSms(SmsStep.CODE,it)) }
+        val client = mock("sms_login", 1102)
+        assertThrows(IllegalStateException::class.java) { client.verify("123456") }
+        client.send("+1 2025550123")
+        for (code in listOf("", "123", "123456789", "12**56")) {
+            assertThrows(IllegalArgumentException::class.java) { client.verify(code) }
+        }
+        assertFalse(paths.any { it.endsWith("/sms_login/") })
+        for (code in listOf("1234", "123456", "12345678")) {
+            val rejected = assertThrows(PhoneLogin.Failure::class.java) { client.verify(code) }
+            assertTrue(rejected.canRetryCode)
+        }
+        assertEquals(3, paths.count { it.endsWith("/sms_login/") })
     }
 }

@@ -27,6 +27,9 @@ data class Card(
      * `sub` may say something else, as a chart's score.
      */
     val episodes: Int = 0,
+    val kind: String = "",
+    val season: Int = 0,
+    val updating: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("id", id)
@@ -42,7 +45,9 @@ data class Card(
 
         /** The card of a series' page, as the grids show it. */
         fun of(s: Series) =
-            Card(s.id, s.title, s.coverUrl, episodeCount(s.episodeCount), episodes = s.episodeCount)
+            Card(s.id, s.title, s.coverUrl, episodeCount(s.episodeCount), episodes = s.episodeCount,
+                kind = showKind(s), season = s.seasonIndex.takeIf { s.isMultiSeason } ?: 0,
+                updating = s.status == SeriesStatus.UPDATING || s.status == SeriesStatus.UPDATED_TODAY)
 
         fun fromJson(o: JSONObject) = Card(
             id = o.optString("id"),

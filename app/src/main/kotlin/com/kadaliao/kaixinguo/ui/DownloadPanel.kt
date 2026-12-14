@@ -12,6 +12,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,12 +54,36 @@ internal fun PersonalTools() {
     val account = model.account
     val downloads = model.downloads
     var panel by remember { mutableIntStateOf(0) }
+    val name = account.name
+    val loginLabel = accountCardSubtitle(name, account.restoring, account.entry)
+    val pending = downloads.transfers.size
+    val downloadsLabel = if (pending > 0) "下载任务 · $pending" else "已保存 " + downloads.completed.size + " 集"
+    PersonalToolRow(loginLabel, name != null, account.syncing, downloadsLabel,
+        onAccount = { panel = 1 }, onDownloads = { panel = 2 })
+    if (panel == 1) AccountPanel { panel = 0 }
+    if (panel == 2) DownloadPanel { panel = 0 }
+}
+
+// A locally saved session alone does not establish a verified identity.
+internal fun accountCardSubtitle(verifiedName: String?, restoring: Boolean, entry: AccountEntry): String = when {
+    verifiedName != null -> {
+        val name = verifiedName.trim()
+        if (name.isEmpty() || name == "红果用户") "已登录" else "已登录 · $name"
+    }
+    restoring -> "正在恢复登录"
+    entry == AccountEntry.VERIFY -> "继续验证"
+    else -> "官方登录"
+}
+
+@Composable
+internal fun PersonalToolRow(loginLabel: String, signedIn: Boolean, syncing: Boolean, downloadsLabel: String,
+                             onAccount: () -> Unit, onDownloads: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        @Composable fun RowScope.tool(label: String, sub: String, icon: androidx.compose.ui.graphics.vector.ImageVector, n: Int) {
-            Surface(onClick = { panel = n }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(16.dp),
+        @Composable fun RowScope.Tool(label: String, sub: String, onClick: () -> Unit, icon: @Composable () -> Unit) {
+            Surface(onClick = onClick, modifier = Modifier.weight(1f), shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(icon, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
+                    Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) { icon() }
                     Column(Modifier.padding(start = 10.dp).weight(1f)) {
                         Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                         Text(sub, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
@@ -66,17 +92,19 @@ internal fun PersonalTools() {
                 }
             }
         }
-        val loginLabel = when {
-            account.saved || account.needsProfile -> "继续验证"
-            initialAccountEntry(account) == AccountEntry.PHONE -> "官方短信登录"
-            else -> "登录与云同步"
+        Tool("红果账号", loginLabel, onAccount) {
+            if (signedIn && syncing) {
+                CircularProgressIndicator(Modifier.size(20.dp).semantics { contentDescription = "正在同步" },
+                    strokeWidth = 2.dp)
+            } else {
+                Icon(if (signedIn) Icons.Outlined.HowToReg else Icons.Outlined.PersonOutline,
+                    null, tint = MaterialTheme.colorScheme.primary)
+            }
         }
-        tool("红果账号", account.name ?: loginLabel, Icons.Outlined.PersonOutline, 1)
-        val pending = downloads.transfers.size
-        tool("离线下载", if (pending > 0) "下载任务 · $pending" else "已保存 " + downloads.completed.size + " 集", Icons.Outlined.Downloading, 2)
+        Tool("离线下载", downloadsLabel, onDownloads) {
+            Icon(Icons.Outlined.Downloading, null, tint = MaterialTheme.colorScheme.primary)
+        }
     }
-    if (panel == 1) AccountPanel { panel = 0 }
-    if (panel == 2) DownloadPanel { panel = 0 }
 }
 
 @Composable

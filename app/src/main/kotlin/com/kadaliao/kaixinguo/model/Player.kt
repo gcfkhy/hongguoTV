@@ -131,8 +131,17 @@ class Player internal constructor(
     private val streams: Streams,
 ) {
     companion object {
-        /** The speeds the speed menu offers. */
-        val speeds = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
+        /** Presets in display order. The independent danmaku slider keeps its original steps. */
+        val speeds = listOf(3f, 2.5f, 2f, 1.75f, 1.6f, 1.5f, 1.4f, 1.3f, 1.25f, 1.2f, 1.1f, 1f, 0.75f, 0.5f)
+        val danmakuSpeeds = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
+        val speedRange = 0.25f..4f
+        private val ratePattern = Regex("""(?:[0-9](?:\.[0-9]{1,2})?|\.[0-9]{1,2})""")
+
+        fun customSpeed(text: String): Float? {
+            val decimal = text.trim().replace(',', '.').replace('，', '.').replace('。', '.').replace('．', '.')
+            if (!ratePattern.matches(decimal)) return null
+            return decimal.toFloatOrNull()?.takeIf { it in speedRange }
+        }
 
         /** The speed a press and hold on the video plays at. */
         const val DOUBLE_RATE = 2f
@@ -182,6 +191,9 @@ class Player internal constructor(
     var baseRate by mutableFloatStateOf(1f)
         private set
 
+    /** A hold must never slow down a custom rate above the usual 2x boost. */
+    val holdRate: Float get() = if (speed > DOUBLE_RATE) speedRange.endInclusive else DOUBLE_RATE
+
     /** The definitions the episode comes in, as lines, best first: 1080, 720, …; and the one playing. */
     var qualities by mutableStateOf(emptyList<Int>())
         private set
@@ -225,7 +237,8 @@ class Player internal constructor(
 
     private var start = 0.0 // where to start, in seconds
     private var gen = 0 // tells this start from later ones
-    private var pending = false // waits for the series to load
+    private enum class PendingStart { NUMBER, SEASON_END }
+    private var pending: PendingStart? = null
     private var episodeID = "" // the episode the video plays
     private val futures = HashMap<String, Future>()
     private var sleepJob: Job? = null
@@ -280,7 +293,8 @@ class Player internal constructor(
      * Opens the player on episode n of the series, from start seconds in;
      * `paused`, it shows the episode there without playing it.
      */
-    fun play(seriesID: String, n: Int, start: Double = 0.0, paused: Boolean = false, localOnly: Boolean = false, onlineOnly: Boolean = false) {
+    fun play(seriesID: String, n: Int, start: Double = 0.0, paused: Boolean = false, localOnly: Boolean = false,
+             onlineOnly: Boolean = false, seasonEnd: Boolean = false) {
         val keepOfflineList = isPresented && savedPage?.id == seriesID
         gen++
         if (seriesID != this.seriesID && browse?.cards?.none { it.id == seriesID } == true) endBrowse()
@@ -290,7 +304,7 @@ class Player internal constructor(
         this.start = start
         startPaused = paused
         away = false // one asked for while away, as from the notification, plays there
-        pending = false
+        pending = null
         state = PlayerState.Resolving
         isPresented = true
         // In picture in picture the old episode stays in the window until the next replaces it.
@@ -306,7 +320,7 @@ class Player internal constructor(
         }
         val sp = savedPage ?: normal
         if (sp.series == null) {
-            pending = true // fillPending starts it
+            pending = if (seasonEnd) PendingStart.SEASON_END else PendingStart.NUMBER
             if (!sp.loading) app.loadSeries(sp)
             return
         }
@@ -315,12 +329,15 @@ class Player internal constructor(
 
     /** Starts the episode that waited for its series, or says why it can't. */
     internal fun fillPending(sp: SeriesPage) {
-        if (!pending || seriesID != sp.id) return
-        pending = false
+        val target = pending ?: return
+        if (seriesID != sp.id) return
+        pending = null
         if (sp.series == null) {
             state = PlayerState.Failed(friendly(sp.error))
             return
         }
+        // The album's episode count can lag the actual list when starting in a later season.
+        if (target == PendingStart.SEASON_END) sp.lastEpisode()?.let { number = it.number }
         startEpisode(sp)
     }
 
@@ -382,7 +399,7 @@ class Player internal constructor(
                     away -> playOnReturn = true // the viewer left while it was on its way
                     else -> video.play()
                 }
-                if (doubleSpeed == DoubleSpeed.HELD) video.speed = DOUBLE_RATE // a finger still down, from the episode before
+                if (doubleSpeed == DoubleSpeed.HELD) video.speed = holdRate // a finger still down, from the episode before
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -482,14 +499,17 @@ class Player internal constructor(
         val sp = page ?: return
         if (d > 0) {
             app.following(sp, number)?.let { play(it.first, it.second) }
-        } else if (sp.episode(number + d) != null) {
-            play(sp.id, number + d)
+        } else if (d < 0) {
+            app.preceding(sp, number)?.let { (id, n) ->
+                // A completed season's resume point would send us straight back to this one.
+                play(id, n, seasonEnd = id != sp.id)
+            }
         }
     }
 
     val hasNext: Boolean get() = page?.let { app.following(it, number) } != null
 
-    val hasPrevious: Boolean get() = page?.episode(number - 1) != null
+    val hasPrevious: Boolean get() = page?.let { app.preceding(it, number) } != null
 
     // MARK: - Pausing and speed
 
@@ -525,6 +545,8 @@ class Player internal constructor(
 
     /** Plays at r from now on, for the episodes after too. */
     fun chooseSpeed(r: Float) {
+        if (r !in speedRange) return
+        doubleSpeed = DoubleSpeed.OFF
         speed = r
         video.speed = r
     }
@@ -573,7 +595,7 @@ class Player internal constructor(
         video.pause()
         if (state == PlayerState.Resolving) {
             gen++
-            pending = false
+            pending = null
             state = PlayerState.Idle
         }
     }
@@ -618,13 +640,13 @@ class Player internal constructor(
 
     /** Starts a press and hold on the video: double speed until it ends, unless double speed is locked on already. */
     fun beginHold() {
-        if (speed == DOUBLE_RATE) { // locked here, or picked from the speed menu
+        if (speed == holdRate) { // locked here, or picked from the speed menu
             doubleSpeed = DoubleSpeed.LOCKED
             return
         }
         doubleSpeed = DoubleSpeed.HELD
         baseRate = speed
-        video.speed = DOUBLE_RATE
+        video.speed = holdRate
         video.play()
     }
 
@@ -636,11 +658,10 @@ class Player internal constructor(
     fun endHold(swiped: Boolean) {
         when {
             doubleSpeed == DoubleSpeed.HELD && swiped -> {
+                chooseSpeed(holdRate)
                 doubleSpeed = DoubleSpeed.LOCKED
-                chooseSpeed(DOUBLE_RATE)
             }
             (doubleSpeed == DoubleSpeed.HELD && !swiped) || (doubleSpeed == DoubleSpeed.LOCKED && swiped) -> {
-                doubleSpeed = DoubleSpeed.OFF
                 chooseSpeed(baseRate)
             }
         }

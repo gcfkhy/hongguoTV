@@ -75,17 +75,31 @@ data class CollectionBackup(
 
 class Library(dir: File, val history: History, val favorites: Favorites) {
     val likes = Favorites(dir, "likes.json")
-    val following = Favorites(dir, "following.json")
+    val following = Favorites(dir, "following.json").apply {
+        if (list.any { it.episodes == 0 && !it.reserved }) {
+            replace(list.map { if (it.episodes == 0) it.copy(reserved = true) else it })
+        }
+    }
+    internal val journal = SyncJournal(dir)
     private val options = JSONFile(File(dir, "preferences.json"), { it: JSONObject -> it.toString() }, { JSONObject(it) })
     private val settings = options.load() ?: JSONObject()
     var theme by mutableStateOf(settings.optString("theme", "system"))
         private set
     var autoplay by mutableStateOf(settings.optBoolean("autoplay", true))
         private set
-    fun configure(mode: String = theme, continuous: Boolean = autoplay) {
+    var autoSync by mutableStateOf(settings.optBoolean("autoSync", true))
+        private set
+    var autoUpload by mutableStateOf(settings.optBoolean("autoUpload", true))
+        private set
+    fun configure(mode: String = theme, continuous: Boolean = autoplay,
+                  sync: Boolean = autoSync, upload: Boolean = autoUpload) {
         theme = mode
         autoplay = continuous
-        options.save(JSONObject().put("theme", mode).put("autoplay", continuous))
+        autoSync = sync
+        autoUpload = upload
+        if (!sync || !upload) journal.clearPending()
+        options.save(JSONObject().put("theme", mode).put("autoplay", continuous)
+            .put("autoSync", sync).put("autoUpload", upload))
     }
 
     var updates by mutableStateOf(emptyMap<String, Int>())
@@ -97,7 +111,12 @@ class Library(dir: File, val history: History, val favorites: Favorites) {
     private var lastCheck = 0L
 
     fun toggleFollow(fav: Fav) {
-        following.toggle(fav)
+        val reservation = following.list.firstOrNull { it.seriesID == fav.seriesID && it.reserved }
+        if (reservation != null && fav.episodes > 0 && !fav.reserved) {
+            following.replace(listOf(fav) + following.list.filterNot { it.seriesID == fav.seriesID })
+        } else {
+            following.toggle(fav.copy(reserved = fav.reserved || fav.episodes == 0))
+        }
         updates -= fav.seriesID
         lastCheck = 0
     }
@@ -120,11 +139,15 @@ class Library(dir: File, val history: History, val favorites: Favorites) {
         try {
             for (batch in following.list.map { it.seriesID }.chunked(10)) {
                 val data = attempt { catalog.getSeriesBatch(batch) }.getOrNull()
-                if (data.isNullOrEmpty()) { updateFailed = true; break }
+                if (data.isNullOrEmpty()) { updateFailed = true; continue }
                 for (item in data) {
                     val show = item.series ?: continue
                     val f = following.list.firstOrNull { it.seriesID == show.id } ?: continue
-                    if (show.episodeCount > f.episodes) updates += show.id to show.episodeCount
+                    if (f.reserved && show.episodeCount > 0) {
+                        following.replace(following.list.map {
+                            if (it.seriesID != show.id) it else it.withFallback(favoriteFromSeries(show))
+                        })
+                    } else if (!f.reserved && show.episodeCount > f.episodes) updates += show.id to show.episodeCount
                 }
             }
             lastCheck = System.currentTimeMillis()
@@ -133,24 +156,62 @@ class Library(dir: File, val history: History, val favorites: Favorites) {
         }
     }
 
+    var loadingDetails by mutableStateOf(false)
+        private set
+    private val detailLock = kotlinx.coroutines.sync.Mutex()
+    private val checked = mutableMapOf<String, Long>()
+
+    /** Repair legacy ID-only shelves even when the account is no longer connected. */
+    internal suspend fun fillDetails(catalog: Catalog, rows: List<Fav>, force: Boolean = false) {
+        detailLock.lock()
+        try {
+            reuseDetails()
+            val now = System.currentTimeMillis()
+            val ids = rows.asSequence().distinctBy { it.seriesID }
+                .filter { it.seriesID.matches(Regex("[0-9]{1,30}")) }
+                .filter { force || it.incomplete || it.episodes == 0 || it.kind.isBlank() }
+                .map { it.seriesID }
+                .filter { force || now - (checked[it] ?: 0L) >= 300_000L }
+                .toList()
+            if (ids.isEmpty()) return
+            loadingDetails = true
+            for (batch in ids.chunked(10)) {
+                val details = attempt { catalog.getSeriesBatch(batch) }.getOrNull().orEmpty()
+                    .mapNotNull { it.series }.filter { it.id in batch }.associateBy { it.id }.toMutableMap()
+                val missing = rows.filter {
+                    it.seriesID in batch && it.incomplete &&
+                        (details[it.seriesID]?.let { s -> it.withFallback(favoriteFromSeries(s)).incomplete } ?: true)
+                }.distinctBy { it.seriesID }
+                for (item in missing.take(3)) {
+                    val result = attempt { catalog.getSeries(item.seriesID) }.getOrNull() ?: continue
+                    if (result.id == item.seriesID) details[result.id] = result
+                }
+                batch.forEach { checked[it] = now }
+                patchDetails(details.mapValues { favoriteFromSeries(it.value) }, true)
+                if (details.isEmpty() && missing.isNotEmpty()) break
+            }
+        } finally {
+            loadingDetails = false
+            detailLock.unlock()
+        }
+    }
+
     fun snapshot() = CollectionBackup(history.list, favorites.list, likes.list, following.list)
     fun merge(src: CollectionBackup) {
-        val watches = (history.list + src.watches).groupBy { it.seriesID }.values.map { group ->
-            val latest = group.maxBy { it.updated }
-            latest.copy(watched = group.flatMap { it.watched }.distinct().sorted())
-        }.sortedByDescending { it.updated }
-        history.replace(watches)
-        fun mergeInto(shelf: Favorites, items: List<Fav>) {
-            shelf.replace((shelf.list + items).sortedByDescending { it.added })
+        history.replace(mergedWatches(history.list, src.watches))
+        favorites.replace(mergedFavorites(favorites.list, src.favorites))
+        likes.replace(mergedFavorites(likes.list, src.likes))
+        if (src.following.isNotEmpty()) {
+            following.replace(mergedFavorites(following.list, src.following.map {
+                if (it.episodes == 0) it.copy(reserved = true) else it
+            }))
+            lastCheck = 0
         }
-        mergeInto(favorites, src.favorites)
-        mergeInto(likes, src.likes)
-        mergeInto(following, src.following)
-        updates = emptyMap()
-        lastCheck = 0
+        reuseDetails()
     }
 
     fun flush() {
+        journal.flush()
         likes.flush()
         following.flush()
         options.flush()

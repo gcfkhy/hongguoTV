@@ -18,7 +18,6 @@ internal object LoginScripts {
     }
 
     val desktopViewport = unpack(LoginScriptData.VIEWPORT)
-    val phoneViewport = unpack(LoginScriptData.PHONE)
     val openDialog = unpack(LoginScriptData.OPEN)
     val dialogVisible = unpack(LoginScriptData.VISIBLE)
 }

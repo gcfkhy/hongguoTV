@@ -165,11 +165,14 @@ class History(dir: File) {
     }
 
     private val store = JSONStore(File(dir, "history.json"), Watch::toJson) { Watch.fromJson(it) }
+    internal var onRecorded: ((Watch) -> Unit)? = null
     var list by mutableStateOf(store.load())
         private set
 
     fun replace(items: List<Watch>) {
-        list = items.distinctBy { it.seriesID }.take(MAX)
+        val next = items.distinctBy { it.seriesID }.take(MAX)
+        if (list == next) return
+        list = next
         store.save(list)
     }
 
@@ -177,13 +180,21 @@ class History(dir: File) {
 
     /** Moves w to the front. The episodes watched before stay watched, with w's own added. */
     fun record(w: Watch) {
-        var next = w.copy(updated = Instant.now())
         val old = get(w.seriesID)
+        // A pause or lifecycle event can save the same position again after sign-in.
+        val changed = old == null || old.episode != w.episode || old.finished != w.finished ||
+            (old.position * 1000).toLong() != (w.position * 1000).toLong()
+        var next = w.copy(updated = if (changed) Instant.now() else checkNotNull(old).updated)
         if (old != null && old.watched.isNotEmpty()) {
             next = next.copy(watched = (old.watched + next.watched).toSortedSet().toList())
         }
+        if (!changed) {
+            if (old != next) replace(list.map { if (it.seriesID == w.seriesID) next else it })
+            return
+        }
         list = listOf(next) + list.asSequence().filter { it.seriesID != w.seriesID }.take(MAX - 1)
         store.save(list)
+        onRecorded?.invoke(next)
     }
 
     fun remove(id: String) {
@@ -207,6 +218,11 @@ data class Fav(
     val cover: String = "",
     val episodes: Int = 0,
     val added: Instant = Instant.now(),
+    val kind: String = "",
+    val folder: String = "",
+    val season: Int = 0,
+    val reserved: Boolean = false,
+    val updating: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("series_id", seriesID)
@@ -214,10 +230,15 @@ data class Fav(
         .put("cover", cover)
         .put("episodes", episodes)
         .put("added", formatRFC3339(added))
+        .put("kind", kind)
+        .put("folder", folder)
+        .put("season", season)
+        .put("reserved", reserved)
+        .put("updating", updating)
 
     companion object {
         /** The series as it would be saved. */
-        fun of(k: Card) = Fav(k.id, k.title, k.cover, k.episodes)
+        fun of(k: Card) = Fav(k.id, k.title, k.cover, k.episodes, kind = k.kind, season = k.season, updating = k.updating)
 
         fun fromJson(o: JSONObject): Fav? {
             val id = o.optString("series_id")
@@ -228,6 +249,11 @@ data class Fav(
                 cover = o.optString("cover"),
                 episodes = o.optInt("episodes"),
                 added = parseRFC3339(o.optString("added")) ?: zeroTime,
+                kind = o.optString("kind").takeIf { it in showKinds }.orEmpty(),
+                folder = o.optString("folder").trim().take(24),
+                season = o.optInt("season").coerceIn(0, 10000),
+                reserved = o.optBoolean("reserved"),
+                updating = o.optBoolean("updating"),
             )
         }
     }
@@ -236,11 +262,14 @@ data class Fav(
 /** Favorites keeps the series saved, the latest first, in favorites.json. */
 class Favorites(dir: File, fileName: String = "favorites.json") {
     private val store = JSONStore(File(dir, fileName), Fav::toJson) { Fav.fromJson(it) }
+    internal var onAdded: ((Fav) -> Unit)? = null
+    internal var onRemoved: ((String) -> Unit)? = null
     var list by mutableStateOf(store.load())
         private set
     private val ids = list.mapTo(HashSet()) { it.seriesID }
 
     fun replace(items: List<Fav>) {
+        if (items == list) return
         ids.clear()
         list = items.filter { it.seriesID.isNotBlank() && ids.add(it.seriesID) }
         store.save(list)
@@ -266,14 +295,17 @@ class Favorites(dir: File, fileName: String = "favorites.json") {
     fun add(x: Fav) {
         if (x.seriesID.isEmpty() || x.seriesID in ids) return
         ids += x.seriesID
-        list = listOf(x.copy(added = Instant.now())) + list
+        val item = x.copy(added = Instant.now())
+        list = listOf(item) + list
         store.save(list)
+        onAdded?.invoke(item)
     }
 
     fun remove(id: String) {
         if (!ids.remove(id)) return
         list = list.filter { it.seriesID != id }
         store.save(list)
+        onRemoved?.invoke(id)
     }
 
     /** The saved series as a grid shows them, the latest first. */

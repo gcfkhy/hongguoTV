@@ -37,7 +37,6 @@ abstract class PackageLoginScripts : DefaultTask() {
             final class LoginScriptData {
                 static final String KEY = "${base64.encodeToString(key.encoded)}";
                 static final String VIEWPORT = "${seal("desktop-viewport.js")}";
-                static final String PHONE = "${seal("phone-viewport.js")}";
                 static final String OPEN = "${seal("open-dialog.js")}";
                 static final String VISIBLE = "${seal("dialog-visible.js")}";
             }
@@ -69,8 +68,8 @@ android {
         // Android 9: the first that decodes the CDN's HEIC covers.
         minSdk = 28
         targetSdk = 36
-        versionCode = 10
-        versionName = "1.1.8"
+        versionCode = 15
+        versionName = "1.1.13"
     }
 
     signingConfigs {

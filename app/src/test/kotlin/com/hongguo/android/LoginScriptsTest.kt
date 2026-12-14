@@ -9,7 +9,6 @@ class LoginScriptsTest {
     @Test fun packagedScriptsMatchTheirSources() {
         val web = File("src/main/web")
         assertEquals(File(web, "desktop-viewport.js").readText(), LoginScripts.desktopViewport)
-        assertEquals(File(web, "phone-viewport.js").readText(), LoginScripts.phoneViewport)
         assertEquals(File(web, "open-dialog.js").readText(), LoginScripts.openDialog)
         assertEquals(File(web, "dialog-visible.js").readText(), LoginScripts.dialogVisible)
     }

@@ -2,9 +2,6 @@
 package com.kadaliao.kaixinguo.model
 
 import com.hongguo.account.protocol.PhoneLogin
-import com.kadaliao.kaixinguo.ui.SmsStep
-import com.kadaliao.kaixinguo.ui.loginFailureStep
-import com.kadaliao.kaixinguo.ui.smsButtonText
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -42,16 +39,15 @@ class SmsDeliveryTest {
 
     @Test fun sendingHasNoTimerAndSecondTapIsNotQueued() = runTest {
         val account = account { """{"message":"success","data":{}}""" }
-        assertEquals("获取验证码", smsButtonText(SmsStep.REQUEST, account.smsSecondsLeft()))
+        assertEquals(0, account.smsSecondsLeft())
         val first = async(start = CoroutineStart.UNDISPATCHED) {
             account.requestSms(account.loginClient(), number)
         }
         now += 9000
         assertEquals(0, account.smsSecondsLeft())
-        assertEquals("发送中…", smsButtonText(SmsStep.SENDING, 0))
         assertTrue(runCatching { account.requestSms(account.loginClient(), number) }.exceptionOrNull() is AppError)
         assertEquals(60, first.await().retrySeconds)
-        assertEquals("60s", smsButtonText(SmsStep.CODE, account.smsSecondsLeft()))
+        assertEquals(60, account.smsSecondsLeft())
         assertEquals(1, attempts)
         now += 1000
         assertEquals(59, account.smsSecondsLeft())
@@ -60,7 +56,7 @@ class SmsDeliveryTest {
         assertTrue(runCatching { account.requestSms(account.loginClient(), number) }.isFailure)
         assertEquals(1, attempts)
         now++
-        assertEquals("重新获取", smsButtonText(SmsStep.CODE, account.smsSecondsLeft()))
+        assertEquals(0, account.smsSecondsLeft())
         assertEquals(1, attempts)
         account.requestSms(account.loginClient(), number)
         assertEquals(2, attempts)
@@ -84,7 +80,7 @@ class SmsDeliveryTest {
         )) {
             val account = account { body }
             val error = runCatching { account.requestSms(account.loginClient(), number) }.exceptionOrNull()
-            assertEquals(SmsStep.WEBSITE, loginFailureStep(error as PhoneLogin.Failure, SmsStep.SENDING))
+            assertTrue((error as PhoneLogin.Failure).needsWebsite)
             assertEquals(0, account.smsSecondsLeft())
         }
         assertEquals(6, attempts)
@@ -94,7 +90,7 @@ class SmsDeliveryTest {
         for (err in listOf(1102, 1106, 1107)) {
             val account = account { """{"message":"error","data":{"error_code":$err}}""" }
             val error = runCatching { account.requestSms(account.loginClient(), number) }.exceptionOrNull()
-            assertEquals(SmsStep.REQUEST, loginFailureStep(error as PhoneLogin.Failure, SmsStep.SENDING))
+            assertFalse((error as PhoneLogin.Failure).needsWebsite)
             assertEquals(0L, account.smsAvailableAt)
         }
     }

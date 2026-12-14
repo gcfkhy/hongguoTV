@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material.icons.outlined.Theaters
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.CircularProgressIndicator
@@ -347,7 +348,8 @@ fun Spinner(modifier: Modifier = Modifier) {
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun CardView(card: Card, modifier: Modifier = Modifier) {
+fun CardView(card: Card, modifier: Modifier = Modifier, allowFavorite: Boolean = true,
+             overlay: @Composable BoxScope.() -> Unit = {}) {
     val model = LocalModel.current
     val router = LocalRouter.current
     val playCard = LocalPlayCard.current
@@ -374,14 +376,15 @@ fun CardView(card: Card, modifier: Modifier = Modifier) {
                 .clip(MaterialTheme.shapes.medium)
                 .combinedClickable(
                     onClick = { playCard?.invoke(card) ?: router.open(Route.Series(card.id)) },
-                    onLongClick = {
+                    onLongClick = if (!allowFavorite) null else ({
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         menu = true
-                    },
+                    }),
                 ),
         ) {
             Poster(card.cover, focused = focused) {
                 if (card.rank > 0) RankBadge(card.rank, Modifier.align(Alignment.TopStart).padding(6.dp))
+                overlay()
             }
             Spacer(Modifier.height(7.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -471,14 +474,21 @@ fun CoverImage(url: String, modifier: Modifier = Modifier) {
     // Memory has most covers already: those show at once.
     val initial = remember(url) { covers.cached(url) }
     var bmp by remember(url) { mutableStateOf(initial) }
+    var failed by remember(url) { mutableStateOf(false) }
     val alpha = remember(url) { Animatable(if (initial != null) 1f else 0f) }
     LaunchedEffect(url) {
         if (bmp != null || url.isEmpty()) return@LaunchedEffect
-        val b = covers.image(url) ?: return@LaunchedEffect
+        val b = covers.image(url)
+        if (b == null) {
+            failed = true
+            return@LaunchedEffect
+        }
         bmp = b
         alpha.animateTo(1f, tween(200))
     }
     Box(modifier.background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))) {
+        if (failed) Icon(Icons.Outlined.BrokenImage, "封面加载失败", Modifier.align(Alignment.Center).size(32.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant)
         bmp?.let { b ->
             val img = remember(b) { b.asImageBitmap() }
             Image(
