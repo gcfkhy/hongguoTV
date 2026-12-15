@@ -82,6 +82,9 @@ fun Discovery(model: AppModel, grid: LazyGridState, refresh: suspend () -> Unit)
             FeedPage(r.items.map(Card::of), r.cursor, r.hasMore && r.cursor != cursor)
         }
     }
+    val source = if (filter) filtered else model.home
+    val hidden = lib.hiddenShows
+    val visible = remember(source.cards, hidden.list) { hidden.visible(source.cards) }
     val header: @Composable () -> Unit = {
         Column {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically,
@@ -89,8 +92,7 @@ fun Discovery(model: AppModel, grid: LazyGridState, refresh: suspend () -> Unit)
                 Chip("为你推荐", !filter) { filter = false }
                 Chip("分类找剧", filter) { filter = true }
                 Spacer(Modifier.weight(1f))
-                val source = if (filter) filtered else model.home
-                if (source.cards.isNotEmpty()) {
+                if (visible.isNotEmpty()) {
                     TextButton(onClick = { model.player.browseShows(source) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
                         Icon(Icons.Filled.PlayArrow, null, Modifier.size(20.dp))
                         Text("刷剧")
@@ -129,15 +131,15 @@ fun Discovery(model: AppModel, grid: LazyGridState, refresh: suspend () -> Unit)
                     }
                 }
             } else {
-                val watch = model.history.list.firstOrNull { !it.finished || it.episode < it.total }
+                val watch = model.history.list.firstOrNull { !hidden.has(it.seriesID) && (!it.finished || it.episode < it.total) }
                 if (watch != null) ContinueBar(watch)
             }
         }
     }
     if (filter) FeedKey(filtered) {
-        FeedGrid(filtered, "没有符合条件的短剧", refresh = { filtered.refresh(merging = false) }, header = header)
+        FeedGrid(filtered, "没有符合条件的短剧", refresh = { filtered.refresh(merging = false) }, visibleCards = visible, header = header)
     } else {
-        FeedGrid(model.home, "暂时没有推荐", refresh = refresh, state = grid, header = header)
+        FeedGrid(model.home, "暂时没有推荐", refresh = refresh, state = grid, visibleCards = visible, header = header)
     }
 }
 
@@ -222,11 +224,12 @@ fun RelatedShelf(id: String, wide: Boolean) {
         cards = attempt { model.catalog.related(id) }.getOrDefault(emptyList())
             .filter { it.id.isNotBlank() && it.id != id }.distinctBy { it.id }.take(12).map(Card::of)
     }
-    if (cards.isEmpty()) return
+    val visible = model.library.hiddenShows.visible(cards)
+    if (visible.isEmpty()) return
     val side = if (wide) 44.dp else 16.dp
     Text("猜你喜欢", Modifier.padding(horizontal = side), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
     LazyRow(Modifier.padding(bottom = 24.dp), contentPadding = PaddingValues(horizontal = side, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(cards, key = { it.id }) { CardView(it, Modifier.width(cellWidth())) }
+        items(visible, key = { it.id }) { CardView(it, Modifier.width(cellWidth())) }
     }
 }

@@ -445,7 +445,10 @@ class AppModel(
         val sp = series[id]
         if (sp?.series != null) {
             val r = resumePoint(sp)
-            player.play(r.seriesID, r.number, r.start)
+            // A finished season can point to a different season excluded from browsing.
+            if (player.browsing && r.seriesID != id && library.hiddenShows.has(r.seriesID)) {
+                player.play(id, 1)
+            } else player.play(r.seriesID, r.number, r.start)
             return
         }
         val w = history.get(id)

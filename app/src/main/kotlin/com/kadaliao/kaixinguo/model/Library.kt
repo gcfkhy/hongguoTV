@@ -77,6 +77,7 @@ data class CollectionBackup(
 }
 
 class Library(dir: File, val history: History, val favorites: Favorites) {
+    internal val hiddenShows = HiddenShows(dir)
     val likes = Favorites(dir, "likes.json")
     val following = Favorites(dir, "following.json").apply {
         if (list.any { it.episodes == 0 && !it.reserved }) {
@@ -218,6 +219,7 @@ class Library(dir: File, val history: History, val favorites: Favorites) {
 
     fun flush() {
         journal.flush()
+        hiddenShows.flush()
         likes.flush()
         following.flush()
         options.flush()

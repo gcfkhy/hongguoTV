@@ -156,6 +156,7 @@ class Player internal constructor(
          */
         const val PRELOAD_AFTER = 3
         const val PRELOAD_SECONDS = 20
+        private const val BROWSE_BACK_WINDOW_MS = 1_500L
     }
 
     var seriesID by mutableStateOf<String?>(null)
@@ -298,7 +299,13 @@ class Player internal constructor(
              onlineOnly: Boolean = false, seasonEnd: Boolean = false) {
         val keepOfflineList = isPresented && savedPage?.id == seriesID
         gen++
-        if (seriesID != this.seriesID && browse?.cards?.none { it.id == seriesID } == true) endBrowse()
+        if (browsing && (this.seriesID != seriesID || number != n)) {
+            // Keep episode gestures through season boundaries, even when that season isn't in the feed.
+            swipesChangeShows = false
+            if (seriesID != browseAnchor && app.seriesEntry(browseAnchor).seasons.orEmpty().none { it.seriesId == seriesID }) {
+                endBrowse()
+            }
+        }
         if (seriesID != this.seriesID) wide = false // another series may be shot the other way
         this.seriesID = seriesID
         number = n
@@ -466,53 +473,177 @@ class Player internal constructor(
 
     // MARK: - Moving between episodes
 
-    /** Plays the episode d after the one playing, if there is one. */
     private var browse by mutableStateOf<Feed?>(null)
+    private var browseAnchor = ""
+    private var browseBackTimer by mutableStateOf<Job?>(null)
+    // A slow page may arrive after the double-press window. Only an intervening action cancels it.
+    private var browseBackRequest = 0
+    internal val backReturnsHome: Boolean get() = browseBackTimer != null
     val browsing: Boolean get() = browse != null
+    var swipesChangeShows by mutableStateOf(false)
+        private set
+    private val hidden get() = app.library.hiddenShows
 
-    /** Browsing only changes the vertical gesture. Episode buttons always stay within a series. */
+    /** Keep the feed available even when the viewer switches to episode gestures. */
     fun browseShows(feed: Feed) {
-        if (feed.cards.isEmpty()) return
+        val first = feed.cards.firstOrNull { !hidden.has(it.id) }
+        if (first == null) {
+            if (feed.wantsMore) feed.loadMore()
+            return
+        }
+        cancelBrowseBack()
         browse = feed
-        app.playSeason(feed.cards.first().id)
-        if (feed.cards.size < 4 && feed.wantsMore) feed.loadMore()
+        playCard(feed, first)
     }
 
-    fun endBrowse() { browse = null }
+    fun endBrowse() {
+        cancelBrowseBack()
+        browse = null
+        browseAnchor = ""
+        swipesChangeShows = false
+    }
+
+    fun useShowSwipes(enabled: Boolean) {
+        cancelBrowseBack()
+        swipesChangeShows = browsing && enabled
+    }
+
+    internal fun cancelBrowseBack() {
+        browseBackRequest++
+        browseBackTimer?.cancel()
+        browseBackTimer = null
+    }
+
+    /** Keep the second press available across a show change, including a suspended page fetch. */
+    internal suspend fun backFromPlayback(toolbar: Boolean): String? {
+        val feed = browse
+        if (feed == null || backReturnsHome || (!toolbar && swipesChangeShows)) {
+            leave()
+            return null
+        }
+        if (!isPresented || away || inPictureInPicture) return null
+        val request = ++browseBackRequest
+        browseBackTimer = app.scope.launch {
+            delay(BROWSE_BACK_WINDOW_MS)
+            browseBackTimer = null
+        }
+        // Hiding the last visible card already started a replacement. Allow Back again to exit.
+        if (seriesID == null) return null
+        var next = feed.adjacent(1)
+        if (next == null && feed.wantsMore) {
+            val episode = gen
+            feed.loadBrowsePages(episode)
+            if (request != browseBackRequest || episode != gen || browse !== feed ||
+                !isPresented || away || inPictureInPicture) return null
+            next = feed.adjacent(1)
+        }
+        if (next == null) {
+            return if (feed.wantsMore) "暂时无法加载下一部，请稍后再试" else "已经是最后一部了"
+        }
+        progress()
+        playCard(feed, next)
+        return null
+    }
+
+    // Keep the original order and cursor even after the current card itself has been hidden.
+    private fun Feed.adjacent(direction: Int): Card? {
+        val index = cards.indexOfFirst { it.id == browseAnchor }
+        val range = if (direction > 0) (index + 1)..cards.lastIndex else (index - 1) downTo 0
+        return range.firstOrNull { cards[it].id != seriesID && !hidden.has(cards[it].id) }?.let { cards[it] }
+    }
+
+    private fun playCard(feed: Feed, card: Card) {
+        browseAnchor = card.id
+        app.playSeason(card.id)
+        // Only a first-episode preview starts in show mode. A saved episode is already a continuation.
+        swipesChangeShows = browsing && number == 1 && seriesID == card.id
+        if (!feed.wantsMore) return
+        val index = feed.cards.indexOfFirst { it.id == card.id }
+        val ahead = feed.cards.asSequence().drop(index + 1).filterNot { hidden.has(it.id) }.take(4)
+        if (ahead.count() < 4) {
+            val request = gen
+            app.scope.launch { feed.loadBrowsePages(request) }
+        }
+    }
+
+    /** Read ahead through fully hidden pages, bounded even if the server keeps repeating results. */
+    private suspend fun Feed.loadBrowsePages(request: Int) {
+        repeat(3) {
+            if (!wantsMore || gen != request || browse !== this || !isPresented) return
+            val before = cards.size
+            awaitMore()
+            if (cards.size <= before || error != null || adjacent(1) != null) return
+        }
+    }
 
     fun canSwipe(direction: Int): Boolean {
-        val feed = browse ?: return if (direction > 0) hasNext else hasPrevious
-        val index = feed.cards.indexOfFirst { it.id == seriesID }
-        return (index + direction) in feed.cards.indices
+        val feed = browse?.takeIf { swipesChangeShows } ?: return if (direction > 0) hasNext else hasPrevious
+        return feed.adjacent(direction) != null
     }
 
     fun swipe(direction: Int) {
-        val feed = browse
-        if (feed == null) {
-            step(direction)
-            return
+        val feed = browse?.takeIf { swipesChangeShows } ?: return step(direction)
+        cancelBrowseBack()
+        val pick = feed.adjacent(direction)
+        if (pick != null) playCard(feed, pick)
+        else if (direction > 0 && feed.wantsMore) feed.loadMore()
+    }
+
+    /** The confirmation belongs to the original show, even if playback moved while it was open. */
+    internal fun hideFromBrowse(id: String, allSeasons: Boolean, reason: String): Boolean {
+        val feed = browse ?: return false
+        if (!isPresented || seriesID != id || hidden.has(id)) return false
+        val current = page?.series?.let(Card::of) ?: feed.cards.firstOrNull { it.id == id } ?: return false
+        val seasons = page?.seasons.orEmpty()
+        val note = reason.trim().take(240)
+        val excluded = buildList {
+            add(HiddenShow(id, current.title, note))
+            if (allSeasons && seasons.any { it.seriesId == id }) {
+                for (season in seasons) {
+                    add(HiddenShow(season.seriesId, season.title.ifBlank { current.title + " · " + seasonLabel(season) }, note))
+                }
+            }
         }
-        val index = feed.cards.indexOfFirst { it.id == seriesID } + direction
-        val pick = feed.cards.getOrNull(index) ?: return
-        if (feed.cards.size - index <= 4 && feed.wantsMore) feed.loadMore()
-        app.playSeason(pick.id)
+        hidden.hide(excluded)
+        advanceInBrowse(feed)
+        return true
+    }
+
+    private fun advanceInBrowse(feed: Feed) {
+        feed.adjacent(1)?.let { return playCard(feed, it) }
+        // At the end of a page, stop the excluded item while awaiting new recommendations.
+        // Leaving, selecting an episode or swiping away invalidates this pending move.
+        val request = ++gen
+        pending = null
+        stopItem()
+        // A session saved during this wait must not reopen the rejected show.
+        seriesID = null
+        savedPage = null
+        state = PlayerState.Resolving
+        app.scope.launch {
+            feed.loadBrowsePages(request)
+            if (gen != request || !isPresented) return@launch
+            val pick = feed.adjacent(1) ?: feed.adjacent(-1)
+            if (browse !== feed || pick == null || away) leave() else playCard(feed, pick)
+        }
+    }
+
+    private fun adjacentEpisode(direction: Int): Pair<String, Int>? {
+        val sp = page ?: return null
+        val target = if (direction > 0) app.following(sp, number) else app.preceding(sp, number)
+        return target?.takeUnless { browsing && hidden.has(it.first) }
     }
 
     fun step(d: Int) {
-        val sp = page ?: return
-        if (d > 0) {
-            app.following(sp, number)?.let { play(it.first, it.second) }
-        } else if (d < 0) {
-            app.preceding(sp, number)?.let { (id, n) ->
-                // A completed season's resume point would send us straight back to this one.
-                play(id, n, seasonEnd = id != sp.id)
-            }
-        }
+        if (d == 0) return
+        cancelBrowseBack()
+        val (id, n) = adjacentEpisode(d) ?: return
+        // Resolve the actual last episode instead of a completed season's resume point.
+        play(id, n, seasonEnd = d < 0 && id != seriesID)
     }
 
-    val hasNext: Boolean get() = page?.let { app.following(it, number) } != null
-
-    val hasPrevious: Boolean get() = page?.let { app.preceding(it, number) } != null
+    val hasNext: Boolean get() = adjacentEpisode(1) != null
+    val hasPrevious: Boolean get() = adjacentEpisode(-1) != null
 
     // MARK: - Pausing and speed
 
@@ -627,6 +758,7 @@ class Player internal constructor(
      * television, it plays on there.
      */
     fun leaveApp() {
+        cancelBrowseBack()
         if (!isPresented || away || video.remote) return
         playOnReturn = playing
         away = true
@@ -775,8 +907,7 @@ class Player internal constructor(
      */
     private fun preloadNext() {
         if (offline) return
-        val sp = page ?: return
-        val (id, n) = app.following(sp, number) ?: return
+        val (id, n) = adjacentEpisode(1) ?: return
         val nsp = app.seriesEntry(id)
         if (nsp.series == null || nsp.isBook) return
         val ep = nsp.episode(n)?.takeIf { it.playable } ?: return
@@ -810,7 +941,8 @@ class Player internal constructor(
         if (next != null && next.playable) {
             resolve(next)
         } else {
-            sp.nextSeasonAfter(number)?.let { app.seriesPage(it.seriesId) }
+            sp.nextSeasonAfter(number)?.takeUnless { browsing && hidden.has(it.seriesId) }
+                ?.let { app.seriesPage(it.seriesId) }
         }
     }
 
@@ -833,7 +965,12 @@ class Player internal constructor(
             chooseSleep(Sleep.Off)
             return
         }
-        if (app.library.autoplay) app.following(sp, number)?.let { play(it.first, it.second) }
+        if (app.library.autoplay) app.following(sp, number)?.let { (id, n) ->
+            val feed = browse
+            if (feed != null && hidden.has(id)) {
+                if (swipesChangeShows) advanceInBrowse(feed)
+            } else play(id, n)
+        }
     }
 
     private fun watch(sp: SeriesPage, position: Double, duration: Double, finished: Boolean): Watch? {

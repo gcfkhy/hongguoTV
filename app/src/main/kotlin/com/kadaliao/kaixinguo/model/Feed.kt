@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.coroutines.cancellation.CancellationException
@@ -26,6 +27,7 @@ class Feed(
         internal set
     var loading by mutableStateOf(false)
         private set
+    private var pageJob: Job? = null
 
     /** The cards came from the disk cache: the first page replaces them. */
     var stale by mutableStateOf(false)
@@ -90,7 +92,7 @@ class Feed(
         loading = true
         started = true
         val cursor = if (stale) "" else this.cursor
-        scope.launch {
+        pageJob = scope.launch {
             try {
                 val p = fetch(cursor)
                 loading = false
@@ -109,6 +111,12 @@ class Feed(
                 scheduleRetry()
             }
         }
+    }
+
+    /** Browsing may reach the last visible show while the grid is loading its next page. */
+    internal suspend fun awaitMore() {
+        loadMore()
+        pageJob?.join()
     }
 
     /**

@@ -27,8 +27,10 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
@@ -51,6 +53,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -73,6 +76,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeMute
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.BrightnessLow
 import androidx.compose.material.icons.filled.Cast
@@ -176,6 +180,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -237,11 +242,13 @@ fun PlayerScreen(inPip: Boolean) {
     var searching by remember { mutableStateOf(false) }
     var resumeAfterSearch by remember { mutableStateOf(false) }
     val hud = remember { PlayerHud() }
-    LaunchedEffect(player.browsing) {
-        if (player.browsing) hud.say("上下滑动换剧，点选集继续看")
+    LaunchedEffect(player.browsing, player.swipesChangeShows) {
+        if (player.browsing && !player.backReturnsHome) hud.say(
+            if (player.swipesChangeShows) "上下滑动换剧，点选集继续看" else "上下滑动换集，点左上角返回可换剧"
+        )
     }
     // Turning a phone, showing the episodes, entering picture in picture or needing to retry releases the touch lock.
-    val lockable = !tv && !inPip && !sidePanel && !showEpisodes && player.state !is PlayerState.Failed
+    val lockable = !tv && !inPip && !sidePanel && !showEpisodes && !hud.commentsOpen && player.state !is PlayerState.Failed
     LaunchedEffect(lockable, landscape) { hud.locked = false }
     val rotation = rememberRotation()
     // A landscape phone can be wider than 600dp. Use the smallest width for touch controls.
@@ -287,11 +294,18 @@ fun PlayerScreen(inPip: Boolean) {
         toEpisodes = false
     }
 
-    // Back closes the search, then on a TV brings the remote back to the video, then leaves.
-    fun back() {
+    // Dismiss the foremost panel before leaving the video.
+    val navigation = rememberCoroutineScope()
+    val panelOpen = searching || hud.commentsOpen || showEpisodes || hud.dialog != null || hud.locked || inPip
+    LaunchedEffect(panelOpen) {
+        if (panelOpen) player.cancelBrowseBack()
+    }
+    fun back(toolbar: Boolean = false) {
         if (searching) return closeSearch(null)
-        if (tv && !videoFocused && runCatching { keys.requestFocus() }.getOrDefault(false)) return
-        player.leave()
+        if (hud.commentsOpen) return hud.closeComments()
+        if (!toolbar && tv && !videoFocused && runCatching { keys.requestFocus() }.getOrDefault(false)) return
+        hud.toast = null
+        navigation.launch { player.backFromPlayback(toolbar)?.let(hud::say) }
     }
 
     BackHandler(enabled = !inPip) { back() }
@@ -310,19 +324,38 @@ fun PlayerScreen(inPip: Boolean) {
             Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(insets)
                 .focusRequester(keys).onFocusChanged { videoFocused = it.isFocused }.focusable()
                 .onPreviewKeyEvent { e ->
-                    !searching && e.type == KeyEventType.KeyDown &&
-                        (if (tv) videoFocused && remoteKey(player, hud, e, ::downToEpisodes) else playerKey(player, e.key)).also { if (it) hud.poke() }
+                    when {
+                        searching || e.type != KeyEventType.KeyDown -> false
+                        e.key == Key.Escape -> { back(); true }
+                        hud.commentsOpen && !videoFocused -> false // Editing and scrolling own the keys.
+                        tv -> videoFocused && remoteKey(player, hud, e, ::downToEpisodes)
+                        else -> playerKey(player, e.key)
+                    }.also { if (it) hud.poke() }
                 },
         ) {
             // One layout for all, so the video keeps its place, and its
             // surface, as the device turns or picture in picture starts.
             Row(Modifier.fillMaxSize()) {
-                VideoArea(
-                    hud, swipes, chrome = !inPip, rotation = rotation.takeUnless { tv }, landscape = landscape,
-                    fullScreen = fullScreen.takeIf { panel }, toggleFullScreen = { fullScreen = !fullScreen }, touchLock = lockable,
-                    openEpisodes = { showEpisodes = true }.takeIf { !panel && !tv },
-                    search = { openSearch() }, video = keys, modifier = Modifier.weight(1f).fillMaxHeight(),
-                )
+                // The list takes space from the video, never from the tablet's episode rail.
+                Column(Modifier.weight(1f).fillMaxHeight().imePadding()) {
+                    VideoArea(
+                        hud, swipes, chrome = !inPip, rotation = rotation.takeUnless { tv }, landscape = landscape,
+                        fullScreen = fullScreen.takeIf { panel }, toggleFullScreen = { fullScreen = !fullScreen }, touchLock = lockable,
+                        openEpisodes = { showEpisodes = true }.takeIf { !panel && !tv },
+                        back = { back(toolbar = true) }, search = { openSearch() },
+                        video = keys, modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
+                    if (!inPip) AnimatedVisibility(
+                        visible = hud.commentsOpen,
+                        enter = expandVertically(tween(240), expandFrom = Alignment.Top),
+                        exit = shrinkVertically(tween(200), shrinkTowards = Alignment.Top),
+                    ) {
+                        CommentPanel(
+                            close = hud::closeComments, sending = { hud.posting = it },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 136.dp).fillMaxHeight(.58f),
+                        )
+                    }
+                }
                 if (!inPip && sidePanel) {
                     EpisodePanel(
                         Modifier.width(320.dp).fillMaxHeight().background(Color(0xFF171717)),
@@ -360,7 +393,6 @@ private fun playerKey(player: Player, key: Key): Boolean {
         Key.DirectionRight -> player.skip(10.0)
         Key.DirectionUp -> player.step(-1)
         Key.DirectionDown -> player.step(1)
-        Key.Escape -> player.leave()
         else -> return false
     }
     return true
@@ -573,6 +605,15 @@ private class Rotation(private val activity: Activity) {
  */
 private class PlayerHud {
     var dialog by mutableStateOf<PlaybackDialog?>(null)
+    var commentsOpen by mutableStateOf(false)
+    var posting = false
+
+    fun closeComments() {
+        if (posting) return
+        commentsOpen = false
+        poke()
+    }
+
     /**
      * The bottom and side controls fade after the last touch. While locked,
      * only the unlock button follows this timer. The top bar stays in place.
@@ -582,8 +623,8 @@ private class PlayerHud {
     /** Whether the touch lock is on: the video plays on, and a touch on it only brings back the button to unlock. */
     var locked by mutableStateOf(false)
 
-    /** The touch lock hides the transport and quick actions. */
-    val controls: Boolean get() = chrome && !locked
+    /** Keep the reduced video clear while reading comments. */
+    val controls: Boolean get() = chrome && !locked && !commentsOpen
 
     /**
      * How many touches on the video and its controls have ended, each
@@ -659,12 +700,14 @@ private fun VideoArea(
     toggleFullScreen: () -> Unit,
     touchLock: Boolean,
     openEpisodes: (() -> Unit)?,
+    back: () -> Unit,
     search: () -> Unit,
     video: FocusRequester,
     modifier: Modifier,
 ) {
     Box(modifier.clipToBounds()) {
-        VideoSurface(Modifier.fillMaxSize().offset { IntOffset(0, hud.offset.roundToInt()) })
+        val top = if (chrome && hud.commentsOpen && !landscape) 48.dp else 0.dp
+        VideoSurface(Modifier.fillMaxSize().padding(top = top).offset { IntOffset(0, hud.offset.roundToInt()) })
         if (!chrome) return@Box
         CastMark()
         val shown = hud.controls
@@ -674,19 +717,19 @@ private fun VideoArea(
         DanmakuLayer(
             Modifier.fillMaxSize().padding(top = 52.dp).clipToBounds()
                 .offset { IntOffset(0, hud.offset.roundToInt()) },
+            compact = hud.commentsOpen,
         )
         Gestures(hud, swipes, Modifier.fillMaxSize())
         PauseMark(Modifier.align(Alignment.Center))
         PlayerOverlay()
         Column(Modifier.fillMaxSize()) {
-            TopBar(hud, rotation, landscape, fullScreen, toggleFullScreen, search, video)
+            TopBar(hud, rotation, landscape, fullScreen, toggleFullScreen, back, search, video)
             SpeedHint(hud)
             Spacer(Modifier.weight(1f))
             Chrome(hud, alpha, gone) { ProgressBar(hud, openEpisodes) }
         }
         if (!isTv()) {
-            QuickActions(hud, Modifier.align(Alignment.CenterEnd)
-                .padding(end = 10.dp))
+            QuickActions(hud, Modifier.align(Alignment.CenterEnd).padding(end = 12.dp))
         }
         if (touchLock) {
             TouchLock(
@@ -698,7 +741,7 @@ private fun VideoArea(
     }
 }
 
-private enum class PlaybackDialog { COMMENTS, DOWNLOAD, SPEED }
+private enum class PlaybackDialog { DOWNLOAD, SPEED, NOT_INTERESTED }
 
 /** Keep the operation tied to the current episode, independent of the fading controls. */
 @Composable
@@ -729,10 +772,15 @@ private fun PlayerDialogs(hud: PlayerHud) {
         if (resume && player.isPresented && !player.away && player.video.hasItem &&
             player.seriesID == detail.id && player.number == episode.number) player.video.play()
     }
-    if (dialog == PlaybackDialog.DOWNLOAD) {
-        DownloadPanel(if (player.offline) null else detail, episode.number, ::dismiss)
+    if (dialog == PlaybackDialog.NOT_INTERESTED) {
+        NotInterestedDialog(detail, cancel = ::dismiss) { allSeasons, reason ->
+            if (player.hideFromBrowse(detail.id, allSeasons, reason)) {
+                close()
+                hud.say("已设为不感兴趣")
+            } else dismiss()
+        }
     } else {
-        CommentPanel(detail.id, episode.id, episode.number, detail.series?.title.orEmpty(), ::dismiss)
+        DownloadPanel(if (player.offline) null else detail, episode.number, ::dismiss)
     }
 }
 
@@ -743,26 +791,26 @@ private fun QuickActions(hud: PlayerHud, modifier: Modifier) {
     val page = player.page ?: return
     val series = page.series ?: return
     val saved = model.favorites.has(page.id)
-    val compact = LocalConfiguration.current.screenHeightDp < 340
+    val height = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
+    val spacing = if (height < 460.dp) 2.dp else 12.dp
     AnimatedVisibility(hud.controls, modifier, enter = fadeIn(tween(180)), exit = fadeOut(tween(150))) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            @Composable fun Action(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector,
-                                   description: String, highlight: Boolean = false, onClick: () -> Unit) {
-                Column(Modifier.clip(CircleShape).clickable(enabled = hud.controls) { hud.poke(); onClick() }
-                    .width(54.dp).padding(vertical = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(icon, description, tint = if (highlight) Color(0xFFFFCA40) else Color.White,
-                        modifier = Modifier.size(44.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.4f)).padding(8.dp))
-                    if (!compact) Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                        style = MaterialTheme.typography.labelMedium.merge(shadowed), maxLines = 1)
+        Column(verticalArrangement = Arrangement.spacedBy(spacing)) {
+            if (page.episode(player.number) != null) {
+                PlayerActionButton(PlayerActionIcon.COMMENT, "本集评论", hud.controls) {
+                    hud.poke()
+                    hud.commentsOpen = true
                 }
             }
-            if (page.episode(player.number) != null) {
-                Action("评论", Icons.Filled.ChatBubbleOutline, "本集评论") { hud.dialog = PlaybackDialog.COMMENTS }
-            }
-            Action(if (saved) "已收藏" else "收藏", if (saved) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                favLabel(saved) + "这部剧", saved) {
+            PlayerActionButton(PlayerActionIcon.FAVORITE, favLabel(saved) + "这部剧", hud.controls, filled = saved) {
+                hud.poke()
                 val added = model.favorites.toggle(Fav.of(Card.of(series)))
                 hud.say(if (added) "已收藏" else "已取消收藏")
+            }
+            if (player.browsing) {
+                PlayerActionButton(PlayerActionIcon.NOT_INTERESTED, "不感兴趣", hud.controls) {
+                    hud.poke()
+                    hud.dialog = PlaybackDialog.NOT_INTERESTED
+                }
             }
         }
     }
@@ -918,7 +966,7 @@ private fun Gestures(hud: PlayerHud, swipes: VideoSwipes, modifier: Modifier) {
                 when {
                     hud.locked -> hud.showChrome() // the gesture's other events go unheard until it ends
                     touch == null -> hold(down, player, hud, haptic)
-                    touch == Touch.Up -> if (hud.chrome) {
+                    touch == Touch.Up -> if (hud.chrome || hud.commentsOpen) {
                         player.togglePause()
                         hud.poke()
                     } else {
@@ -997,6 +1045,9 @@ private suspend fun AwaitPointerEventScope.hold(down: PointerInputChange, player
  * follows the finger, and goes on out if it went far or fast enough.
  */
 private suspend fun AwaitPointerEventScope.swipe(down: PointerInputChange, player: Player, hud: PlayerHud, scope: CoroutineScope) {
+    val series = player.seriesID
+    val number = player.number
+    val changeShows = player.swipesChangeShows
     val tracker = VelocityTracker()
     tracker.addPosition(down.uptimeMillis, down.position)
     var dy = 0f
@@ -1020,12 +1071,19 @@ private suspend fun AwaitPointerEventScope.swipe(down: PointerInputChange, playe
     val far = abs(dy) > h / 6 || (abs(vy) > 700.dp.toPx() && vy * dy > 0)
     if (!lifted || !can || !far) {
         scope.launch { animate(hud.offset, 0f, animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f)) { v, _ -> hud.offset = v } }
-        if (lifted && !can && abs(dy) > 50.dp.toPx()) hud.say(if (player.browsing) (if (d > 0) "已经是最后一部了" else "已经是第一部了") else if (d > 0) "已经是最后一集了" else "已经是第一集了")
+        if (lifted && !can && abs(dy) > 50.dp.toPx()) {
+            hud.say(if (changeShows) {
+                if (d > 0) "已经是最后一部了" else "已经是第一部了"
+            } else if (d > 0) "已经是最后一集了" else "已经是第一集了")
+        }
         return
     }
     scope.launch {
         animate(hud.offset, if (dy < 0) -h else h, animationSpec = tween(200, easing = FastOutLinearInEasing)) { v, _ -> hud.offset = v }
-        player.swipe(d)
+        // Autoplay may already have advanced while the finger or animation was moving.
+        if (player.seriesID == series && player.number == number && player.swipesChangeShows == changeShows) {
+            player.swipe(d)
+        }
         hud.offset = 0f // the screen black, until the next episode
     }
 }
@@ -1089,7 +1147,7 @@ private val danmakuStyle = TextStyle(color = Color.White.copy(alpha = 0.7f), fon
  * video's gestures work through it.
  */
 @Composable
-private fun DanmakuLayer(modifier: Modifier) {
+private fun DanmakuLayer(modifier: Modifier, compact: Boolean) {
     val player = LocalModel.current.player
     val comments = player.danmaku
     if (comments.isEmpty() || !(player.state == PlayerState.Playing || player.state == PlayerState.Buffering) || LocalVideo.current.device != null) return
@@ -1108,6 +1166,8 @@ private fun DanmakuLayer(modifier: Modifier) {
         modifier.drawWithCache {
             val em = danmakuStyle.fontSize.toPx()
             val lane = em * 1.6f
+            // Preserve each comment's timing, but leave the lower two thirds clear for subtitles.
+            val visibleLanes = if (compact) (size.height / (3 * lane)).toInt().coerceAtMost(2) else Int.MAX_VALUE
             val lanes = Lanes(comments, size.width / em, speed = player.danmakuSpeed)
             val texts = arrayOfNulls<TextLayoutResult>(lanes.flights.size) // each measured as it first shows
             val edge = Stroke(width = 1.dp.toPx(), join = StrokeJoin.Round)
@@ -1118,6 +1178,7 @@ private fun DanmakuLayer(modifier: Modifier) {
                 if (ms < 0) return@onDrawBehind
                 lanes.at(ms) { i, x ->
                     val f = lanes.flights[i]
+                    if (f.lane >= visibleLanes) return@at
                     val alpha = lanes.alpha(f, x)
                     if (alpha <= 0f) return@at // just in at the right edge, or off the left
                     val text = texts[i] ?: measurer.measure(f.comment.text, danmakuStyle, softWrap = false, maxLines = 1).also { texts[i] = it }
@@ -1268,7 +1329,16 @@ private fun PlayerOverlay() {
  * video. The bar stays visible when the transport controls fade out.
  */
 @Composable
-private fun TopBar(hud: PlayerHud, rotation: Rotation?, landscape: Boolean, fullScreen: Boolean?, toggleFullScreen: () -> Unit, search: () -> Unit, video: FocusRequester) {
+private fun TopBar(
+    hud: PlayerHud,
+    rotation: Rotation?,
+    landscape: Boolean,
+    fullScreen: Boolean?,
+    toggleFullScreen: () -> Unit,
+    back: () -> Unit,
+    search: () -> Unit,
+    video: FocusRequester,
+) {
     val player = LocalModel.current.player
     val speed = remember { FocusRequester() }
     // Where the episode's number would break onto a second line, search
@@ -1288,8 +1358,14 @@ private fun TopBar(hud: PlayerHud, rotation: Rotation?, landscape: Boolean, full
                 .padding(start = 4.dp, end = 4.dp, bottom = 20.dp).height(48.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = player::leave, Modifier.focusRing(Color.White, CircleShape)) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBackIos, contentDescription = "退出播放", tint = Color.White)
+            IconButton(onClick = back, Modifier.focusRing(Color.White, CircleShape)) {
+                val description = when {
+                    hud.commentsOpen -> "收起评论"
+                    player.backReturnsHome -> "返回首页"
+                    player.browsing -> "返回刷剧，播放下一部"
+                    else -> "退出播放"
+                }
+                Icon(Icons.AutoMirrored.Filled.ArrowBackIos, contentDescription = description, tint = Color.White)
             }
             Column(Modifier.weight(1f)) {
                 Text(
@@ -1457,11 +1533,21 @@ private fun MoreMenu(hud: PlayerHud, search: (() -> Unit)?) {
                                 player.playOnline()
                             })
                         }
-                        Entry("本集评论", Icons.Filled.ChatBubbleOutline, "") { showPanel(PlaybackDialog.COMMENTS) }
+                        Entry("本集评论", Icons.Filled.ChatBubbleOutline, "") {
+                            open = false
+                            hud.commentsOpen = true
+                        }
                     }
                     if (player.browsing) {
+                        if (current != null && !hud.commentsOpen) {
+                            Entry("不感兴趣", Icons.Filled.Block, "") { showPanel(PlaybackDialog.NOT_INTERESTED) }
+                        }
                         DropdownMenuItem(
-                            text = { Text("退出刷剧 · 滑动换集") },
+                            text = { Text(if (player.swipesChangeShows) "切换为滑动换集" else "切换为滑动换剧") },
+                            onClick = { player.useShowSwipes(!player.swipesChangeShows); open = false },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("退出刷剧") },
                             onClick = { player.endBrowse(); open = false; hud.say("上下滑动切换集数") },
                         )
                     }
@@ -1655,7 +1741,13 @@ private fun SpeedHint(hud: PlayerHud) {
             }
         }
         val level = hud.level
-        if (!hud.holding && level != null) LevelHint(level) else if (!hud.holding && toast != null) Pill(toast.text)
+        if (!hud.holding) {
+            when {
+                level != null -> LevelHint(level)
+                toast != null -> Pill(toast.text)
+                player.backReturnsHome -> Pill("再按一次返回首页")
+            }
+        }
     }
 }
 
@@ -1846,6 +1938,7 @@ private fun EpisodePanel(modifier: Modifier = Modifier, steps: Boolean = false, 
                 }
             }
             SeasonChips(sp, 20.dp, Modifier.bleed(20.dp)) { se ->
+                player.useShowSwipes(false)
                 model.playSeason(se.seriesId)
                 picked()
             }
@@ -1871,7 +1964,7 @@ private fun EpisodePanel(modifier: Modifier = Modifier, steps: Boolean = false, 
             items(episodes, key = { it.id }) { e ->
                 val current = e.number == player.number
                 EpisodeChip(e, current, e.number in watched, if (current && focus != null) Modifier.focusRequester(focus) else Modifier) {
-                    player.endBrowse()
+                    player.useShowSwipes(false)
                     if (e.number != player.number) player.play(sp.id, e.number)
                     picked()
                 }

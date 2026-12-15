@@ -32,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kadaliao.kaixinguo.model.Card
@@ -285,7 +286,9 @@ private fun LibrarySettings(close: () -> Unit) {
     val scope = rememberCoroutineScope()
     val resolver = ctx.contentResolver
     var pending by remember { mutableStateOf<CollectionBackup?>(null) }
-    var notice by remember { mutableStateOf(false) }
+    val settingsScroll = rememberScrollState()
+    var showLicenses by remember { mutableStateOf(false) }
+    var showHidden by remember { mutableStateOf(false) }
     var working by remember { mutableStateOf(false) }
     fun say(message: String) = Toast.makeText(ctx, message, Toast.LENGTH_LONG).show()
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -333,19 +336,23 @@ private fun LibrarySettings(close: () -> Unit) {
             dismissButton = { TextButton(onClick = { pending = null }) { Text("取消") } })
         return
     }
-    if (notice) {
+    if (showHidden) {
+        HiddenShowsDialog(lib.hiddenShows) { showHidden = false }
+        return
+    }
+    if (showLicenses) {
         val licenses = remember {
             listOf("kaixinguo-MIT.txt", "openhongguo-Apache.txt", "hongguo-android-GPL-3.0.txt").joinToString("\n\n") {
                 ctx.assets.open(it).bufferedReader().use { input -> input.readText() }
             }
         }
-        AlertDialog(onDismissRequest = { notice = false }, title = { Text("开源许可") },
+        AlertDialog(onDismissRequest = { showLicenses = false }, title = { Text("开源许可") },
             text = { Text(licenses, Modifier.verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodySmall) },
-            confirmButton = { TextButton(onClick = { notice = false }) { Text("返回") } })
+            confirmButton = { TextButton(onClick = { showLicenses = false }) { Text("返回") } })
         return
     }
     AlertDialog(onDismissRequest = { if (!working) close() }, title = { Text("设置与备份") }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.verticalScroll(settingsScroll), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("外观", fontWeight = FontWeight.Bold)
             val modes = listOf("system", "light", "dark")
             ChipRow(modes.indexOf(lib.theme), padding = 0.dp) {
@@ -356,6 +363,12 @@ private fun LibrarySettings(close: () -> Unit) {
             Row(Modifier.fillMaxWidth().clickable { lib.configure(continuous = !lib.autoplay) }, verticalAlignment = Alignment.CenterVertically) {
                 Text("自动连播", Modifier.weight(1f))
                 Switch(checked = lib.autoplay, onCheckedChange = { lib.configure(continuous = it) })
+            }
+            Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { showHidden = true }.heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("不感兴趣", Modifier.weight(1f))
+                Text("${lib.hiddenShows.list.size} 部", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(Icons.Filled.ChevronRight, null)
             }
             HorizontalDivider()
             SyncControls()
@@ -369,9 +382,13 @@ private fun LibrarySettings(close: () -> Unit) {
             }
             if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
             HorizontalDivider()
-            Text("短剧播放器  " + com.kadaliao.kaixinguo.BuildConfig.VERSION_NAME, fontWeight = FontWeight.Bold)
-            Text("手机和平板独立版，基于开心果 Android、openhongguo、Media3 和 OOIUa/hongguo-android。第三方客户端，支持自动同步与分集评论。播放和下载使用游客权限。", style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = { notice = true }) { Text("查看开源许可") }
+            Text(
+                "短剧播放器  " + com.kadaliao.kaixinguo.BuildConfig.VERSION_NAME,
+                modifier = Modifier.fillMaxWidth()
+                    .clickable(role = Role.Button, onClickLabel = "阅读许可信息") { showLicenses = true }
+                    .padding(vertical = 12.dp),
+                fontWeight = FontWeight.Bold,
+            )
         }
     }, confirmButton = { TextButton(enabled = !working, onClick = close) { Text("完成") } })
 }

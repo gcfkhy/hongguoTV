@@ -209,6 +209,7 @@ fun FeedGrid(
     empty: String,
     refresh: (suspend () -> Unit)? = null,
     state: LazyGridState = rememberLazyGridState(),
+    visibleCards: List<Card> = feed.cards,
     header: (@Composable () -> Unit)? = null,
 ) {
     LaunchedEffect(feed) {
@@ -225,10 +226,11 @@ fun FeedGrid(
     Refreshable(refresh) {
         CardGrid(state) {
             if (header != null) line("header") { Box(Modifier.bleed(16.dp)) { header() } }
-            if (feed.cards.isEmpty()) {
-                line("state") { FeedState(feed, empty, Modifier.fillMaxWidth().heightIn(min = 420.dp)) }
+            if (visibleCards.isEmpty()) {
+                val message = if (feed.cards.isEmpty()) empty else "这些剧已设为不感兴趣，可在「我的 → 设置与备份」恢复"
+                line("state") { FeedState(feed, message, Modifier.fillMaxWidth().heightIn(min = 420.dp)) }
             } else {
-                items(feed.cards, key = { it.id }) { CardView(it) }
+                items(visibleCards, key = { it.id }) { CardView(it) }
                 if (feed.loading && feed.started) {
                     line("more") {
                         Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
