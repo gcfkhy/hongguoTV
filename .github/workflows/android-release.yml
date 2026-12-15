@@ -1,0 +1,60 @@
+name: Android 正式签名打包
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload_apk:
+        description: "提供 APK 下载（公开仓库中登录用户可下载，保留 1 天）"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: 安装 Android SDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            'platforms;android-37.0' 'build-tools;37.0.0' 'build-tools;36.0.0'
+      - name: 运行单元测试
+        run: ./gradlew --no-daemon --no-configuration-cache :app:testDebugUnitTest
+      - name: 构建正式版
+        env:
+          HONGGUO_SIGNING_PASSWORD: ${{ secrets.HONGGUO_SIGNING_PASSWORD }}
+        run: ./gradlew --no-daemon --no-configuration-cache :app:assembleRelease
+      - name: 校验 APK 签名和应用 ID
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/37.0.0"
+          apk=app/build/outputs/apk/release/app-release.apk
+          certs=$("$tools/apksigner" verify --print-certs "$apk")
+          fingerprint=$(awk '/certificate SHA-256 digest:/ {print $NF}' <<< "$certs")
+          test "$fingerprint" = "$(cat signing/release.sha256)"
+          package=$("$tools/aapt2" dump badging "$apk" | sed -n '1p')
+          [[ "$package" == "package: name='app.guo.duanjumobile' "* ]]
+          echo "$package"
+          echo "SHA-256 $fingerprint"
+          sha256sum "$apk"
+      - name: 提供临时下载
+        if: inputs.upload_apk
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hongguo-mobile-release
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0

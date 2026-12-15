@@ -1,5 +1,7 @@
+import java.security.KeyStore
+import java.security.MessageDigest
 import java.util.Base64
-import java.util.Properties
+import java.util.HexFormat
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 
@@ -52,11 +54,43 @@ androidComponents.onVariants { variant ->
     variant.sources.java!!.addGeneratedSourceDirectory(task, PackageLoginScripts::output)
 }
 
-// Release signing comes from keystore.properties, which stays out of git;
-// without it, release builds are signed with the debug key.
-val keystore = Properties().apply {
-    val localKey = File(System.getProperty("user.home"), ".android/guo-duanju-mobile/keystore.properties")
-    (rootProject.file("keystore.properties").takeIf { it.exists() } ?: localKey).takeIf { it.exists() }?.inputStream()?.use { load(it) }
+// Every release uses the same encrypted PKCS#12 file, including builds on a new machine.
+val releaseKey = rootProject.file("signing/hongguo-mobile.p12")
+val releaseAlias = "hongguo-mobile"
+val passwordFile = File(System.getProperty("user.home"), ".android/guo-duanju-mobile/release.password")
+val releasePassword = providers.environmentVariable("HONGGUO_SIGNING_PASSWORD")
+    .orElse(providers.fileContents(layout.projectDirectory.file(passwordFile.absolutePath)).asText)
+    .map { it.trim() }.orNull
+
+// Check the identity at execution time so a missing password never blocks debug builds.
+val verifyReleaseSigning = tasks.register("verifyReleaseSigning") {
+    val keyFile = releaseKey
+    val alias = releaseAlias
+    val password = releasePassword
+    val pin = rootProject.file("signing/release.sha256")
+    val injected = providers.gradleProperty("android.injected.signing.store.file").isPresent
+    doLast {
+        check(!injected) { "请使用 assembleRelease 构建，不要在 Android Studio 中另选签名密钥。" }
+        check(!password.isNullOrBlank()) {
+            "缺少正式签名密码。请使用 GitHub Actions，或按 docs/releasing.md 配置本机密码。"
+        }
+        check(keyFile.isFile) { "缺少签名文件，请从仓库恢复 signing/hongguo-mobile.p12。" }
+        val store = KeyStore.getInstance("PKCS12")
+        try {
+            keyFile.inputStream().use { store.load(it, password.toCharArray()) }
+        } catch (_: java.io.IOException) {
+            throw GradleException("签名密码错误或密钥文件已损坏，已停止构建。")
+        }
+        check(store.isKeyEntry(alias)) { "密钥库缺少正式签名条目。" }
+        val digest = MessageDigest.getInstance("SHA-256").digest(store.getCertificate(alias).encoded)
+        check(HexFormat.of().formatHex(digest) == pin.readText().trim()) {
+            "签名证书与仓库记录的 SHA-256 不一致，已停止构建。"
+        }
+    }
+}
+
+tasks.matching { it.name == "preReleaseBuild" || it.name == "validateSigningRelease" }.configureEach {
+    dependsOn(verifyReleaseSigning)
 }
 
 android {
@@ -73,13 +107,12 @@ android {
     }
 
     signingConfigs {
-        if (keystore.isNotEmpty()) {
-            create("release") {
-                storeFile = rootProject.file(keystore.getProperty("storeFile"))
-                storePassword = keystore.getProperty("storePassword")
-                keyAlias = keystore.getProperty("keyAlias")
-                keyPassword = keystore.getProperty("keyPassword")
-            }
+        create("release") {
+            storeFile = releaseKey
+            storeType = "PKCS12"
+            storePassword = releasePassword
+            keyAlias = releaseAlias
+            keyPassword = releasePassword
         }
     }
 
@@ -89,7 +122,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 

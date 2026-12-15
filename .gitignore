@@ -6,6 +6,9 @@ keystore.properties
 *.jks
 *.keystore
 *.p12
+!/signing/hongguo-mobile.p12
+*.password
+/outputs/
 *.pfx
 *.pem
 *.key

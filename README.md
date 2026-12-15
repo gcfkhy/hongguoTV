@@ -43,7 +43,7 @@
 
 本机可用 `-PmobileMirror=true` 选择国内 Maven 镜像。已随项目保存 [openhongguo Android 库 0.4.1-kx.4](https://github.com/kadaliao/openhongguo/releases/tag/v0.4.1-kx.4)，SHA-256 为 `b73cd8a9bc4dd7ce2bde3e3e2c2bc9b03100b2f42edbc85afa3eb79e5558167f`。APK 输出位于 `app/build/outputs/apk/release/`。
 
-应用 ID 为 `app.guo.duanjumobile`。发布签名优先使用项目根目录的 keystore.properties，其次读取用户主目录中的 `.android/guo-duanju-mobile/keystore.properties`。找不到这两份配置时，构建系统使用调试签名，无法覆盖已交付版本。保留原始签名密钥才能正常更新。源码压缩包不含密码和私钥。
+应用 ID 为 `app.guo.duanjumobile`。正式版固定使用仓库中的加密密钥，缺少密码或证书指纹不符时停止打包。换电脑可在 [GitHub Actions](https://github.com/gcfkhy/hongguoTV/actions/workflows/android-release.yml) 手动构建，或按[签名与升级说明](docs/releasing.md) 配置本机密码。仅开发调试可将命令中的 `assembleRelease` 换成 `assembleDebug`，应用 ID 会附加 `.debug`。
 
 ## 发布包的代码保护
 

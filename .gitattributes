@@ -3,5 +3,6 @@
 /gradlew.bat text eol=crlf
 *.aar binary
 *.jar binary
+*.p12 binary
 *.png binary
 *.webp binary
