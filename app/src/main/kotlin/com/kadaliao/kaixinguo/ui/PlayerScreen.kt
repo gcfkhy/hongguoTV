@@ -46,22 +46,16 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.systemBars
-import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -131,7 +125,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -200,7 +193,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.kadaliao.kaixinguo.model.Card
@@ -225,9 +217,9 @@ import kotlin.math.roundToInt
  * PlayerScreen is the episode playing, its video filling the screen: what
  * plays and how fast above it, the episodes below it on phones and beside
  * it on tablets. Phones switch videos across the full width. On tablets
- * the outer thirds adjust brightness and volume. A while after the last touch, as the video
- * plays, all but the video fades away, the system bars too; a tap brings it
- * back. In picture in picture only the video shows.
+ * the outer thirds adjust brightness and volume. The top toolbar and system
+ * bars stay visible while the bottom and side controls fade. In picture
+ * in picture only the video shows.
  */
 @Composable
 fun PlayerScreen(inPip: Boolean) {
@@ -304,9 +296,7 @@ fun PlayerScreen(inPip: Boolean) {
 
     BackHandler(enabled = !inPip) { back() }
     PlayerWindow(
-        // The status bar comes with the controls even on a phone on its side, for the time and the battery; the navigation bar there stays away.
-        hideStatusBar = inPip || !hud.controls,
-        hideNavigationBar = landscape || inPip || !hud.controls,
+        inPip = inPip,
         // Cast, the phone is only a remote, and may sleep.
         keepOn = LocalVideo.current.device == null && !player.paused && (player.state == PlayerState.Playing || player.state == PlayerState.Buffering),
     )
@@ -314,41 +304,39 @@ fun PlayerScreen(inPip: Boolean) {
     PlayerTheme {
         if (!inPip) PlayerDialogs(hud)
         LaunchedEffect(searching) { if (!searching) runCatching { keys.requestFocus() } }
-        // Upright, both bars come and go with the controls, on its side only the status bar: laid out as if they showed, nothing moves.
-        CompositionLocalProvider(LocalSteadyBars provides !landscape) {
-            Box(
-                Modifier.fillMaxSize().background(Color.Black)
-                    .focusRequester(keys).onFocusChanged { videoFocused = it.isFocused }.focusable()
-                    .onPreviewKeyEvent { e ->
-                        !searching && e.type == KeyEventType.KeyDown &&
-                            (if (tv) videoFocused && remoteKey(player, hud, e, ::downToEpisodes) else playerKey(player, e.key)).also { if (it) hud.poke() }
-                    },
-            ) {
-                // One layout for all, so the video keeps its place, and its
-                // surface, as the device turns or picture in picture starts.
-                Row(Modifier.fillMaxSize()) {
-                    VideoArea(
-                        hud, swipes, chrome = !inPip, rotation = rotation.takeUnless { tv }, landscape = landscape,
-                        fullScreen = fullScreen.takeIf { panel }, toggleFullScreen = { fullScreen = !fullScreen }, touchLock = lockable,
-                        openEpisodes = { showEpisodes = true }.takeIf { !panel && !tv },
-                        search = { openSearch() }, video = keys, modifier = Modifier.weight(1f).fillMaxHeight(),
+        // Keep a black background behind the system icons, even over bright video frames.
+        val insets = if (inPip) WindowInsets(0) else WindowInsets.systemBars.union(WindowInsets.displayCutout)
+        Box(
+            Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(insets)
+                .focusRequester(keys).onFocusChanged { videoFocused = it.isFocused }.focusable()
+                .onPreviewKeyEvent { e ->
+                    !searching && e.type == KeyEventType.KeyDown &&
+                        (if (tv) videoFocused && remoteKey(player, hud, e, ::downToEpisodes) else playerKey(player, e.key)).also { if (it) hud.poke() }
+                },
+        ) {
+            // One layout for all, so the video keeps its place, and its
+            // surface, as the device turns or picture in picture starts.
+            Row(Modifier.fillMaxSize()) {
+                VideoArea(
+                    hud, swipes, chrome = !inPip, rotation = rotation.takeUnless { tv }, landscape = landscape,
+                    fullScreen = fullScreen.takeIf { panel }, toggleFullScreen = { fullScreen = !fullScreen }, touchLock = lockable,
+                    openEpisodes = { showEpisodes = true }.takeIf { !panel && !tv },
+                    search = { openSearch() }, video = keys, modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+                if (!inPip && sidePanel) {
+                    EpisodePanel(
+                        Modifier.width(320.dp).fillMaxHeight().background(Color(0xFF171717)),
+                        steps = true,
+                        focus = episodes,
                     )
-                    if (!inPip && sidePanel) {
-                        EpisodePanel(
-                            Modifier.width(320.dp).fillMaxHeight().background(Color(0xFF171717))
-                                .windowInsetsPadding(systemBars().only(WindowInsetsSides.Vertical + WindowInsetsSides.End)),
-                            steps = true,
-                            focus = episodes,
-                        )
-                    }
                 }
-                AnimatedVisibility(
-                    visible = searching && !inPip,
-                    enter = slideInHorizontally(tween(250)) { it },
-                    exit = slideOutHorizontally(tween(250)) { it },
-                ) {
-                    PlayerSearch { closeSearch(it) }
-                }
+            }
+            AnimatedVisibility(
+                visible = searching && !inPip,
+                enter = slideInHorizontally(tween(250)) { it },
+                exit = slideOutHorizontally(tween(250)) { it },
+            ) {
+                PlayerSearch { closeSearch(it) }
             }
         }
         if (showEpisodes && !inPip) {
@@ -390,7 +378,6 @@ private fun remoteKey(player: Player, hud: PlayerHud, e: KeyEvent, down: () -> U
         Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Spacebar -> if (e.nativeKeyEvent.repeatCount == 0) player.ok()
         Key.DirectionLeft -> player.skip(-10.0)
         Key.DirectionRight -> player.skip(10.0)
-        // The bar may have faded away: the key brings it back, and it takes the focus as it shows.
         Key.DirectionUp -> hud.toBar = true
         Key.DirectionDown -> down()
         else -> return false
@@ -398,13 +385,14 @@ private fun remoteKey(player: Player, hud: PlayerHud, e: KeyEvent, down: () -> U
     return true
 }
 
-/** PlayerWindow darkens the system bars around the video, hides them when it fills the screen, and keeps the screen on while it plays. */
+/** The system bars stay visible independently of the playback controls and screen orientation. */
 @Composable
-private fun PlayerWindow(hideStatusBar: Boolean, hideNavigationBar: Boolean, keepOn: Boolean) {
+private fun PlayerWindow(inPip: Boolean, keepOn: Boolean) {
     val view = LocalView.current
     val window = LocalActivity.current?.window ?: return
     val controller = remember(window, view) { WindowCompat.getInsetsController(window, view) }
-    DisposableEffect(controller) {
+    DisposableEffect(controller, inPip) {
+        if (!inPip) controller.show(WindowInsetsCompat.Type.systemBars())
         val lightStatus = controller.isAppearanceLightStatusBars
         val lightNav = controller.isAppearanceLightNavigationBars
         controller.isAppearanceLightStatusBars = false
@@ -414,38 +402,11 @@ private fun PlayerWindow(hideStatusBar: Boolean, hideNavigationBar: Boolean, kee
             controller.isAppearanceLightNavigationBars = lightNav
         }
     }
-    DisposableEffect(hideStatusBar, hideNavigationBar) {
-        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        val status = WindowInsetsCompat.Type.statusBars()
-        val others = WindowInsetsCompat.Type.systemBars() and status.inv() // the navigation bar, and a free window's caption
-        if (hideStatusBar) controller.hide(status) else controller.show(status)
-        if (hideNavigationBar) controller.hide(others) else controller.show(others)
-        onDispose { controller.show(WindowInsetsCompat.Type.systemBars()) }
-    }
     DisposableEffect(keepOn) {
         view.keepScreenOn = keepOn
         onDispose { view.keepScreenOn = false }
     }
 }
-
-/**
- * Whether the player lays itself out as if the system bars showed, so that
- * they come and go with the controls, moving nothing. The status bar always
- * does; this is for the navigation bar, which a phone on its side keeps away.
- */
-private val LocalSteadyBars = compositionLocalOf { false }
-
-/** The status bar's insets, as the player lays itself out: always as if it showed, as it comes and goes with the controls however the phone is held. */
-@Composable
-private fun statusBars(): WindowInsets = WindowInsets.statusBarsIgnoringVisibility
-
-/** The navigation bar's insets, as the player lays itself out. */
-@Composable
-private fun navigationBars(): WindowInsets = if (LocalSteadyBars.current) WindowInsets.navigationBarsIgnoringVisibility else WindowInsets.navigationBars
-
-/** The system bars' insets, as the player lays itself out. */
-@Composable
-private fun systemBars(): WindowInsets = if (LocalSteadyBars.current) WindowInsets.systemBarsIgnoringVisibility else WindowInsets.systemBars
 
 /**
  * The player screen's [Brightness], which puts the screen's own back as the
@@ -613,16 +574,15 @@ private class Rotation(private val activity: Activity) {
 private class PlayerHud {
     var dialog by mutableStateOf<PlaybackDialog?>(null)
     /**
-     * Whether the controls over the video show: they fade a while after the
-     * last touch as the video plays, and a tap brings them back. With the
-     * touch lock on, it is whether the button to unlock shows, alone.
+     * The bottom and side controls fade after the last touch. While locked,
+     * only the unlock button follows this timer. The top bar stays in place.
      */
     var chrome by mutableStateOf(true)
 
     /** Whether the touch lock is on: the video plays on, and a touch on it only brings back the button to unlock. */
     var locked by mutableStateOf(false)
 
-    /** Whether the controls show, the system bars with them: not while the touch lock is on. */
+    /** The touch lock hides the transport and quick actions. */
     val controls: Boolean get() = chrome && !locked
 
     /**
@@ -634,7 +594,7 @@ private class PlayerHud {
     var scrubbing by mutableStateOf(false)
     var menus by mutableIntStateOf(0)
 
-    /** Whether a TV remote's focus is in the top bar, which keeps the controls; and whether it is to go there as the bar shows. */
+    /** A remote can focus the top bar and keep the other controls visible. */
     var inBar by mutableStateOf(false)
     var toBar by mutableStateOf(false)
 
@@ -710,31 +670,28 @@ private fun VideoArea(
         val shown = hud.controls
         val alpha = animateFloatAsState(if (shown) 1f else 0f, tween(if (shown) 200 else 300), label = "chrome")
         val gone by remember { derivedStateOf { !hud.controls && alpha.value == 0f } }
-        // The first lane can use the top bar's row once the buttons have finished fading out.
+        // Clip before applying the swipe offset so comments never cross the pinned toolbar.
         DanmakuLayer(
-            Modifier.fillMaxSize().offset { IntOffset(0, hud.offset.roundToInt()) }
-                .windowInsetsPadding(statusBars().union(WindowInsets.displayCutout).only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                .offset(y = if (gone) 0.dp else 52.dp).clipToBounds(),
+            Modifier.fillMaxSize().padding(top = 52.dp).clipToBounds()
+                .offset { IntOffset(0, hud.offset.roundToInt()) },
         )
         Gestures(hud, swipes, Modifier.fillMaxSize())
         PauseMark(Modifier.align(Alignment.Center))
         PlayerOverlay()
         Column(Modifier.fillMaxSize()) {
-            Chrome(hud, alpha, gone) { TopBar(hud, rotation, landscape, fullScreen, toggleFullScreen, search, video) }
+            TopBar(hud, rotation, landscape, fullScreen, toggleFullScreen, search, video)
             SpeedHint(hud)
             Spacer(Modifier.weight(1f))
             Chrome(hud, alpha, gone) { ProgressBar(hud, openEpisodes) }
         }
         if (!isTv()) {
             QuickActions(hud, Modifier.align(Alignment.CenterEnd)
-                .windowInsetsPadding(navigationBars().union(WindowInsets.displayCutout).only(WindowInsetsSides.End))
                 .padding(end = 10.dp))
         }
         if (touchLock) {
             TouchLock(
                 hud,
                 Modifier.align(Alignment.CenterStart)
-                    .windowInsetsPadding(navigationBars().union(WindowInsets.displayCutout).only(WindowInsetsSides.Start))
                     .padding(start = 12.dp),
             )
         }
@@ -1308,18 +1265,16 @@ private fun PlayerOverlay() {
  * way out, to turn the screen, to put away the episodes beside it and get
  * them back, to search and to more. A remote comes into
  * it at the speed, as [PlayerHud.toBar] asks, and goes down from it to the
- * video; while it is in the bar, the bar stays.
+ * video. The bar stays visible when the transport controls fade out.
  */
 @Composable
 private fun TopBar(hud: PlayerHud, rotation: Rotation?, landscape: Boolean, fullScreen: Boolean?, toggleFullScreen: () -> Unit, search: () -> Unit, video: FocusRequester) {
     val player = LocalModel.current.player
     val speed = remember { FocusRequester() }
     // Where the episode's number would break onto a second line, search
-    // goes into the menu to give it room. It stays there while the bar
-    // shows, so no button moves from under a finger; the bar measures again
-    // as it comes back, or as the screen turns.
-    var crowded by remember(LocalConfiguration.current.screenWidthDp) { mutableStateOf(false) }
-    // Here, not where the key is pressed: the bar may only now be back.
+    // goes into the menu to give it room. Recheck when the available
+    // width or episode changes, without moving buttons during playback.
+    var crowded by remember(LocalConfiguration.current.screenWidthDp, fullScreen, player.number) { mutableStateOf(false) }
     LaunchedEffect(hud.toBar) {
         if (!hud.toBar) return@LaunchedEffect
         hud.toBar = false
@@ -1330,7 +1285,6 @@ private fun TopBar(hud: PlayerHud, rotation: Rotation?, landscape: Boolean, full
             Modifier.fillMaxWidth()
                 .focusProperties { down = video }
                 .onFocusChanged { hud.inBar = it.hasFocus }
-                .windowInsetsPadding(statusBars().union(WindowInsets.displayCutout).only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(start = 4.dp, end = 4.dp, bottom = 20.dp).height(48.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1364,6 +1318,16 @@ private fun TopBar(hud: PlayerHud, rotation: Rotation?, landscape: Boolean, full
             }
             if (!crowded) IconButton(onClick = search, Modifier.focusRing(Color.White, CircleShape)) { Icon(Icons.Filled.Search, contentDescription = "搜索", tint = Color.White) }
             MoreMenu(hud, search.takeIf { crowded })
+        }
+        // A locked toolbar still shows the episode and actions. A touch here
+        // brings back the unlock button without activating the button beneath.
+        if (hud.locked) {
+            Box(Modifier.matchParentSize().pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false).consume()
+                    hud.poke()
+                }
+            })
         }
     }
 }
@@ -1611,8 +1575,7 @@ private fun ProgressBar(hud: PlayerHud, openEpisodes: (() -> Unit)?) {
     val shown = if (total > 0) (elapsed / total).toFloat() else 0f
     val background = if (openEpisodes == null) Modifier else Modifier.background(controlsShade)
     Column(
-        background.fillMaxWidth().windowInsetsPadding(navigationBars().union(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
-            .padding(horizontal = 12.dp),
+        background.fillMaxWidth().padding(horizontal = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (openEpisodes == null && dragged != null) {
@@ -1952,7 +1915,7 @@ private fun PlayerSearch(close: (Card?) -> Unit) {
         focusManager.clearFocus()
     }
     CompositionLocalProvider(LocalPlayCard provides { card: Card -> close(card) }) {
-        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).windowInsetsPadding(WindowInsets.systemBars).imePadding()) {
+        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).imePadding()) {
             Row(Modifier.padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { close(null) }) { Icon(Icons.AutoMirrored.Filled.ArrowBackIos, contentDescription = "返回播放") }
                 SearchField(text, { text = it }, { submit(text) }, Modifier.weight(1f), focus)
